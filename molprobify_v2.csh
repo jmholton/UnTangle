@@ -45,37 +45,31 @@
 #   allow "override" file
 #
 #  ---------------------------------------------------------------------------------------------------------------------
-#  molprobify_v2.com (claude_numbers session, 2026-10-22, at JH's request): a copy of ~/Develop/molprobify_runme.com
-#  (md5 da46cf17cac3434eed847a8a5ec4d83f) with the three revisions of the weighted energy (wE):
+#  molprobify_v2.com (claude_numbers / wE_v2, Oct–Dec 2026): derived from /petabyte/home/jamesh/Develop/molprobify_runme.com
+#  (v1 Challenge scorer) with the version-2 revisions of the weighted energy (wE):
 #
-#  1. ALL outliers are aggregated, not only the single worst of each category: every item i of a category of N items
-#     contributes Pnn(z_i, N) * softened energy (energy > 10 -> 10+ln(energy/10), as before), where
-#     Pnn(z, N) = erf(z/sqrt(2))**N is the probability-not-noise the old score applied to the worst item only.  The old
-#     softPnna approximation (pnn=soft) is NOT used by default: it is far too heavy at small deviates (best.pdb: 208 of
-#     628 torsions get weight > 0.01, wE 112 vs 26 exact).  Categories: bond, angle, torsion,
-#     chiral, plane, omega, rama, rota, CBdev.  The average (chi-square) terms are kept as before.
-#     (Rejected: weighting the k-th largest by 1 - P(Binomial(N,p) >= k); for a pure-noise sample that is ~0.5 for every
-#     k, so it charges half the category's total energy.)
+#  1. ALL outliers are aggregated, weighted by conformer occupancy (occw=1 default, w_i = min_atom(occ), N_c = sum w_i):
+#     every item i of a category contributes w_i * w_blend(z_i, N_c, p0) * soft(E_i), where soft(E) = 10 + ln(E/10) for
+#     E > 10, Pnn(z, N) = erf(|z|/sqrt(2))**N, z_50(N_g) = sqrt(2)*inverf(0.5**(1/N_g)), Phi(x) = 0.5*erfc(-x/sqrt(2)),
+#     N_g = max(N_c, ln(2)/(-ln(1 - p0))) (default singleton two-sided p0 = 0.0027 => N_floor = 256.37; p0 = 1 disables),
+#     and w_blend(z, N_c, p0) = Pnn(z, N_g) * Phi(|z| - z_50(N_g)) (polynomial-free default pnn=blend).
+#     Legacy outlier weights: pnn=exact (pure Pnn), pnn=soft (v1 polynomial softPnna), pnn=blend_poly (alias soft3:
+#     Pnn * softPnna), and preset v20=1 (alias legacy=1: pnn=exact, occw=0, nbN=occ, restoring Oct–Nov 2026 v2.0).
+#     Categories: bond, angle, torsion, chiral, plane, omega, rama (all chains), rota, CBdev, nonbond.
 #  2. C-beta deviations are scored as the 3D distances they are: x = dev/cbsigma is a chi deviate with cbdof degrees of
 #     freedom (3: Maxwell; 2: Rayleigh), converted to the Gaussian deviate with the same tail probability,
 #        P_chi3(>x) = erfc(x/sqrt(2)) + sqrt(2/pi) x exp(-x^2/2);   z = -invnorm(P/2);   energy = z^2
 #     instead of energy = (dev/0.05)^2.  cbsigma is the per-component sigma, calibrated from observed variation:
 #     0.032 A = rms/sqrt(3) of the 57,000 C-beta deviations of the 500 truth re-refinements (rms distance 0.0556 A).
-#  3. Non-bonds: no N = number of repulsive contacts (the NONBOND-n flaw).  Default (nbmode=occ): as nbmode=bonds below but
-#     occupancy-weighted where altlocs would double-count: N = total atom occupancy (nbN=occ) or the occupancy-weighted
-#     number of contacts within 1.2x the vdW distance (nbN=vdw120), and the average term sum(w*LJ>0)/N with
-#     w = min(occ_a, occ_b).  Outlier items keep the unweighted LJ (nboutw=1 weights them too).
-#     nbmode=bonds: each repulsive contact's
-#     LJ energy (well depths) is used as a z^2-type energy and aggregated with Pnn(sqrt(LJ), N_bonds), N_bonds = number of
-#     non-H bonds (fixed by the covalent structure); the average term is sum(LJ>0)/N_bonds with the usual chi-square weight.
-#     Alternative (nbmode=stat): every contact is an item of the aggregated outlier term with N = all contacts; a repulsive contact's
-#     LJ energy (v1's lj(), in well depths) is converted to the tail probability p = nbP0 exp(-nbk LJ) calibrated on correct
-#     models, then to z and energy z^2 like rama/rota.  nbmode=physical instead adds the sum over contacts of the repulsive LJ
-#     energy (each softened above 10) with no weight; nbmode=both adds both.
-#  4. Rama/rota: probability p (fraction of good structures at least this unusual) to Z-score by the usual two-sided
-#     relationship p = erfc(z/sqrt(2)), energy = z^2 = 2*inverf(1-p)^2.  (v1 used inverf(1-p)^2 = z^2/2.)
-#  Unchanged: everything else, including the probe CLASH term (worst clash x count, as before; it double-counts contacts
-#  that the nonbond energy also charges, deliberately).
+#  3. Non-bonds: fixed category N independent of repulsive contact count (fixing v1's NONBOND-n flaw).  Default
+#     (nbmode=occ, nbN=bonds, nbratio=3.5): N = nbratio * occupancy-weighted sum of all covalent bonds in filtgeo (~3.5
+#     first-shell < 1.2*r0 contacts per covalent bond across folds, invariant to conformer splitting, water count, and
+#     riding H vs united-atom radii).  Other N choices: nbN=occ (total atom occupancy, used in v20=1), nbN=vdw120 / vdw100;
+#     other modes: nbmode=bonds, nbmode=stat, nbmode=physical, nbmode=both.
+#  4. Rama/rota: probability p (fraction of good structures at least this unusual) to Z-score by the two-sided
+#     relationship p = erfc(z/sqrt(2)), energy = z^2 = 2*inverf(1-p)^2 (v1 used inverf(1-p)^2 = z^2/2), across all chains.
+#  5. Probe CLASH term: worst clash x count, weighted by polynomial-free Phi(sqrt(min(1 + n*E_w, 400)) - z_50(n)) in default
+#     mode (or legacy softPnna when v20=1 or pnn=soft|blend_poly); deliberately retained alongside nonbond LJ.
 #  Extra output: ${outprefix}_v2terms.txt (per-category breakdown), ${outprefix}_v2items.txt (every weighted item).
 #  ---------------------------------------------------------------------------------------------------------------------
 
@@ -112,16 +106,23 @@ set sigomega = 4.01398721805631
 # v2: per-component sigma (A) and degrees of freedom of the C-beta deviation distance
 set cbsigma = 0.032
 set cbdof = 3
-# v2: weight of each aggregated item: exact = erf(z/sqrt(2))**N (default), soft = the old softPnna
-set pnn = exact
-# v2 nonbond: nbmode = occ (default: energy = w*LJ with w = min(occ_a,occ_b), N = nbN (occ: total atom occupancy, default;
+# v2: weight of each aggregated item: blend = Pnn(z,Ng)*Phi(|z|-z50(Ng)) with Ng=max(N,N_floor(p0)) (default, polynomial-free);
+# exact = erf(z/sqrt(2))**N; soft = the old polynomial softPnna (legacy); blend_poly (alias soft3) = Pnn*softPnna.
+# p0 = singleton (N=1) two-sided p-value where floor weight is 0.5 (N_floor = ln(2)/(-ln(1-p0)); default p0=0.0027; p0=1 disables).
+set pnn = blend
+set p0 = 0.0027
+set occw = 1
+set v20 = 0
+# v2 nonbond: nbmode = occ (default: energy = w*LJ with w = min(occ_a,occ_b), N = nbN (bonds: nbratio * occupancy-weighted
+# sum of all covalent bonds in filtgeo, default nbratio=3.5; occ: total atom occupancy;
 # vdw120 / vdw100: occupancy-weighted number of contacts within 1.2x / 1.0x the vdW distance); outlier aggregate + average term
 # sum(w*LJ>0)/N), bonds (energy = LJ, N = number of non-H bonds),
 # stat (each contact's LJ -> calibrated tail probability -> z^2, N = all contacts), physical (sum of repulsive LJ), both.  Tail of contact LJ in correct models: P(LJ' >= LJ) = nbP0 exp(-nbk LJ),
 # nbP0 = fraction of contacts with LJ > 0 and nbk set so that the median worst contact of a correct model (LJ 5.77) has Pnn 0.5
 # (truth + 20 truth re-refinements, 649,611 contacts; claude_numbers/wE_v2/nbcal/nbtail.py)
 set nbmode = occ
-set nbN = occ
+set nbN = bonds
+set nbratio = 3.5
 # v2: nboutw=1 weights nonbond OUTLIER items by occupancy too (default 0: only N and the average term are occupancy-weighted)
 set nboutw = 0
 set nbP0 = 1.045e-3
@@ -129,6 +130,15 @@ set nbk = 0.667
 
 # flag to debug things
 set debug = 0
+
+foreach arg ( $* )
+    if("$arg" == "v20=1" || "$arg" == "v20=true" || "$arg" == "legacy=1" || "$arg" == "legacy=true") then
+        set pnn = exact
+        set occw = 0
+        set nbN = occ
+        set v20 = 1
+    endif
+end
 
 foreach arg ( $* )
     set Key = `echo $arg | awk -F "=" '{print $1}'`
@@ -150,6 +160,8 @@ foreach arg ( $* )
       # synonyms
       if("$key" == "outprefix") set outprefix = "$Val"
       if("$key" == "parmfile") set topfile = "$Val"
+      if("$key" == "legacy") set v20 = "$Val"
+      if("$key" == "pnn_p0") set p0 = "$Val"
       if("$key" =~ override*) set overridefile = "$Val"
       if("$key" == "ignarg") set ignore = ( $ignore ARGH )
     else
@@ -164,6 +176,7 @@ foreach arg ( $* )
     if("$arg" == "keepgeo") set keepgeo = 1
     if("$arg" == "debug") set debug = 1
 end
+if("$pnn" == "soft3") set pnn = blend_poly
 
 
 # check for dependencies
@@ -458,7 +471,7 @@ awk -v modulo=$modulo -v sigomega=$sigomega 'BEGIN{RTD=45/atan2(1,1);sigom=sigom
   /^TORS/ && $8=="CA" && $26=="CA"{n=($12-1)%modulo+1;om=$4/RTD;\
     proxPRO=isPRO[n-1]+isPRO[n+1];\
     energy=((sin(om)/sin(sigom))^2+(1+cos(om))^10)/(proxPRO*2+1);\
-    print "OMEGA",energy,n,proxPRO,"omega=",om*RTD}' |\
+    print "OMEGA",energy,n,proxPRO,"omega=",om*RTD,"|",$8,$9,$10,$11,$12,"-",$14,$15,$16,$17,$18,"-",$20,$21,$22,$23,$24,"-",$26,$27,$28,$29,$30}' |\
 sort -k2gr >! ${t}_allomegas.txt
 
 
@@ -467,12 +480,12 @@ sort -k2gr >! ${t}_allomegas.txt
 #     with the same (two-sided) tail probability.  (v1: energy=(dev/0.05)^2, i.e. a signed 1D Gaussian deviate.)
 cat ${outprefix}_cbetadev.log |\
  awk -v modulo=$modulo -v cbsigma=$cbsigma -v cbdof=$cbdof -F ":" '! /^SUMM|^pdb/ && NF>5{x=$6/cbsigma;\
-   n=($5-1)%modulo+1;\
+   n=($5-1)%modulo+1;occ_cb=(NF>7?$8+0:1);\
    if(cbdof==2){Q="exp(-"x"**2/2.0)"}else{Q="(erfc("x"/sqrt(2.0))+sqrt(2.0/pi)*"x"*exp(-"x"**2/2.0))"};\
    arg="(-invnorm("Q"/2.0))**2";\
    if(x>37)arg=x*x;\
    gsub("\"","",$0);\
-   print "print "arg", \" "n" "$0"\""}' |\
+   print "print "arg", \" "n" "$0" OCC="occ_cb"\""}' |\
 gnuplot |&\
 awk '{$1+=0;print "CBETADEV",$0}' |\
 sort -k2gr >! ${t}_cbetadev.txt
@@ -483,24 +496,28 @@ sort -k2gr >! ${t}_cbetadev.txt
 # these are "% probability the rotamer is OK" 
 cat ${outprefix}_rotalyze.log |\
  awk -v modulo=$modulo -F ":" '! /^SUMM|^resid/ && NF>8 && $2+0>0{\
-   n=(substr($0,3,4)-1)%modulo+1;\
+   n=(substr($0,3,4)-1)%modulo+1;occ_ro=$2+0;\
    P=1-$3/100;\
    pP=sprintf("%.35g",P-1e-16);\
    arg="2*inverf("pP")**2";\
    if(sprintf("%g",P)+0==1)arg=99;\
-   print "print "arg", \"",n,$0,P+0,"\""}' |\
+   print "print "arg", \"",n,$0,P+0,"OCC="occ_ro"\""}' |\
 gnuplot |&\
 awk '{$1+=0;print "ROTA",$0}' |\
 sort -k2gr >! ${t}_rotalyze.txt
 # ROTA energy resnum%64  otherstuff  1-probOK
 cat ${outprefix}_ramalyze.log  |\
  awk -v modulo=$modulo -F ":" '! /^SUMM|^resid/ && /^[ A-Za-z0-9][ A-Za-z0-9] *-?[0-9]/{\
+   ch=substr($0,1,2);gsub(" ","",ch);if(ch=="")ch="_";\
+   rs=int(substr($0,3,4)+0);\
+   al=substr($0,8,1);if(al==" "||al=="")al="_";\
+   rn=substr($0,9,3);gsub(" ","",rn);\
    n=(substr($0,3,4)-1)%modulo+1;\
    P=1-$2/100;\
    pP=sprintf("%.35g",P-1e-16);\
    arg="2*inverf("pP")**2";\
    if(sprintf("%g",P)+0==1)arg=99;\
-   print "print "arg", \"",n,$0,P,"\""}' |\
+   print "print "arg", \"",n,$0,P,"RK="ch":"rs":"al":"rn"\""}' |\
 gnuplot |&\
 awk '{$1+=0;print "RAMA",$0}' |\
 sort -k2gr >! ${t}_ramalyze.txt
@@ -847,42 +864,138 @@ exponent(deviate,logN) = my*logN+mx*deviate+y0
 safelog(x) = (x<=0?0:log10(x))
 s_thresh(N) = sqrt(2)*inverf((1e-30)**(1./N))
 safePnn(deviate,N) = (deviate<s_thresh(N)?0:Pnn(deviate,N))
+nfloor(p0) = (p0>=1?0:log(2.0)/(-log(1.0-p0)))
+ngate(N,p0) = (N>nfloor(p0)?N:nfloor(p0))
+phiPnn50(deviate,N) = 0.5*erfc((sigma_Pnn50(N)-abs(deviate))/sqrt(2.0))
+blendPnn(deviate,N) = Pnn(deviate,ngate(N,$p0))*phiPnn50(deviate,ngate(N,$p0))
+blendPoly(deviate,N) = Pnn(deviate,ngate(N,$p0))*softPnna(deviate,ngate(N,$p0))
 
 # chi square test
 chisq(x,k) = (k<1?0:(k<3200?igamma(k/2.0,x/2.0):chisqhi(x,k)))
 chisqhi(x,k) = erf((sqrt(x)-sqrt(k)))/2+0.5
 EOF
 
+# Build occupancy-weighted items and averages across the 9 non-NONBOND categories when occw=1 (or unweighted when occw=0)
+echo -n "" >! ${t}_items_9cat.txt
+echo -n "" >! ${t}_avgs_occw.txt
+awk -v occw=$occw -v ign="$ignore" -v itout="${t}_items_9cat.txt" -v avout="${t}_avgs_occw.txt" -v bnhout="${t}_nbonds_occ.txt" '\
+function atom_occ(a1,a2,a3,a4,a5,   rs,k,ku) {\
+  rs = int(a5+0); k = a1" "a2" "a3" "a4" "rs; ku = a1" _ "a3" "a4" "rs;\
+  if (k in occ) return occ[k];\
+  if (((a2 == "_") == 0) && (ku in occ)) return occ[ku];\
+  return 1.0;\
+}\
+function pipe_occ(line,   p,q,nq,i,a,w,v) {\
+  if (occw == 0) return 1.0;\
+  split(line, p, "|"); nq = split(p[2], q, " - ");\
+  if (nq < 1) return 1.0;\
+  w = 1e9;\
+  for (i = 1; i <= nq; ++i) {\
+    if (split(q[i], a, " ") >= 5) { v = atom_occ(a[1], a[2], a[3], a[4], a[5]); if (v < w) w = v }\
+  }\
+  return (w == 1e9 ? 1.0 : w);\
+}\
+function rama_occ(rk_tok,   s,u,ch,rs,al,rn,nms,i,nm,k,ku,w,nfound,rk) {\
+  if (occw == 0) return 1.0;\
+  s = rk_tok; sub(/^RK=/, "", s); split(s, u, ":");\
+  ch = u[1]; rs = int(u[2]+0); al = u[3]; rn = u[4];\
+  split("N CA C", nms, " "); w = 1e9; nfound = 0;\
+  for (i = 1; i <= 3; ++i) {\
+    nm = nms[i]; k = nm" "al" "rn" "ch" "rs; ku = nm" _ "rn" "ch" "rs;\
+    if (k in occ) { if (occ[k] < w) w = occ[k]; ++nfound }\
+    else if (((al == "_") == 0) && (ku in occ)) { if (occ[ku] < w) w = occ[ku]; ++nfound }\
+  }\
+  if (nfound > 0) return w;\
+  rk = al" "rn" "ch" "rs;\
+  return (rk in rocc ? rocc[rk] : 1.0);\
+}\
+BEGIN { uign = toupper(ign); if (uign ~ /ARG/) ARGH = 1; if (uign ~ /HOH/) HOHH = 1; if (uign ~ /HBON/) HBON = 1 }\
+FILENAME == ARGV[1] {\
+  if ((($0 ~ /^ATOM|^HETATM/) == 0) || $NF == "XP") next;\
+  nm = substr($0,13,4); gsub(" ","",nm);\
+  al = substr($0,17,1); if (al == " " || al == "") al = "_";\
+  rn = substr($0,18,3); gsub(" ","",rn);\
+  ch = substr($0,22,1); if (ch == " " || ch == "") ch = "_";\
+  rs = int(substr($0,23,4)+0); o = substr($0,55,6)+0;\
+  occ[nm" "al" "rn" "ch" "rs] = o; rk = al" "rn" "ch" "rs;\
+  if (nm == "CA" || ((rk in rocc) == 0)) rocc[rk] = o;\
+  next;\
+}\
+FILENAME == ARGV[2] {\
+  if ($1 == "NONBOND") next;\
+  if (($1 ~ /^BOND$|^ANGLE$|^TORSION$|^CHIR$|^PLANE$/) == 0) next;\
+  if (HOHH && (($8 ~ /^H/ || $14 ~ /^H/) && ($10 == "HOH" || $16 == "HOH"))) next;\
+  if (HBON && $1 == "BOND" && ($8 ~ /^H/ || $14 ~ /^H/)) next;\
+  split($0, p, "|"); nq = split(p[2], q, " - "); hasH = 0;\
+  for (i = 1; i <= nq; ++i) { split(q[i], a, " "); if (a[1] ~ /^H/) hasH = 1 }\
+  if (hasH) next;\
+  w = pipe_occ($0); E = $2+0;\
+  print $1, E, w > itout;\
+  sew[$1] += w * E; sw[$1] += w;\
+  if ($1 == "BOND") bnoH += w;\
+  next;\
+}\
+FILENAME == ARGV[3] { w = pipe_occ($0); E = $2+0; print "OMEGA", E, w > itout; sew["OMEGA"] += w * E; sw["OMEGA"] += w; next }\
+FILENAME == ARGV[4] { w = rama_occ($NF); E = $2+0; print "RAMA", E, w > itout; sew["RAMA"] += w * E; sw["RAMA"] += w; next }\
+FILENAME == ARGV[5] { s = $NF; sub(/^OCC=/, "", s); w = (occw ? s+0 : 1.0); E = $2+0; print "ROTA", E, w > itout; sew["ROTA"] += w * E; sw["ROTA"] += w; next }\
+FILENAME == ARGV[6] { s = $NF; sub(/^OCC=/, "", s); w = (occw ? s+0 : 1.0); E = $2+0; print "CBDEV", E, w > itout; sew["CBDEV"] += w * E; sw["CBDEV"] += w; next }\
+END {\
+  print bnoH+0 > bnhout;\
+  map["BOND"]="avg_bond"; map["ANGLE"]="avg_angle"; map["TORSION"]="avg_torsion";\
+  map["CHIR"]="avg_chiral"; map["PLANE"]="avg_plane"; map["OMEGA"]="avg_omega";\
+  map["ROTA"]="avg_rota"; map["RAMA"]="avg_rama"; map["CBDEV"]="avg_CBdev";\
+  for (c in map) {\
+    if (sw[c] > 0) print (sew[c]/sw[c]), sw[c], map[c] > avout;\
+    else print "n/d", 0, map[c] > avout;\
+  }\
+}' $pdbfile ${t}_fullgeo.txt ${t}_allomegas.txt ${t}_ramalyze.txt ${t}_rotalyze.txt ${t}_cbetadev.txt
+
 # v2: the chi-square average terms (all but nonbond) and the clash term go through the old machinery;
 #     the single-worst terms of the other categories are replaced by the aggregate below, nonbond by its energy
-egrep -v "avg_nonbond|avg_full_nonbond" ${t}_avgs.txt >! ${t}_avgs_v2.txt
-# nbmode=bonds: nonbond average term = sum of repulsive LJ per (non-H) bond, chi-square weight with N = number of bonds
-set nbonds = `awk '/^BOND/{++n} END{print n+0}' ${t}_geo.txt`
-if( "$nbmode" == "bonds" ) then
-  awk -v nb=$nbonds '/^NONBOND/ && $2>0{s+=$2} END{if(nb>0)print s/nb,nb,"avg_nonbond"}' ${t}_geo.txt >> ${t}_avgs_v2.txt
+if( $occw ) then
+  cat ${t}_avgs_occw.txt >! ${t}_avgs_v2.txt
+  echo "$avg_clash   avg_clash" >> ${t}_avgs_v2.txt
+  set nbonds = `cat ${t}_nbonds_occ.txt`
+else
+  egrep -v "avg_nonbond|avg_full_nonbond" ${t}_avgs.txt >! ${t}_avgs_v2.txt
+  set nbonds = `awk '/^BOND/{++n} END{print n+0}' ${t}_geo.txt`
 endif
+# nbmode=bonds: nonbond average term = sum of repulsive LJ per (non-H) bond, chi-square weight with N = number of bonds
 # nbmode=occ (default): occupancy-weighted contacts.  w = min(occ_a, occ_b) (probability both atoms are present; a same-conformer
-# altloc pair at 0.5/0.5 counts 0.5), energy w*LJ.  N (nbN): occ = total atom occupancy; vdw120 = sum of w over contacts within
-# 1.2 x vdW distance (~3.3 per unit occupancy in 1aho models); vdw100 = within the vdW distance (~0.37).
-# ${t}_nbw.txt: w LJ obs/ideal ; last line TOTOCC sum(occ)
-awk 'FILENAME==ARGV[1]{if($0!~/^ATOM|^HETATM/)next;\
+# altloc pair at 0.5/0.5 counts 0.5), energy w*LJ.  N (nbN): occ = total atom occupancy; bonds = nbratio * sum of w over all
+# covalent bonds in filtgeo (~3.5 first-shell contacts per bond); vdw120 = sum of w over contacts within 1.2 x vdW distance
+# (~3.3 per unit occupancy in 1aho models); vdw100 = within the vdW distance (~0.37).
+# ${t}_nbw.txt: w LJ obs/ideal ; last line TOTOCC sum(occ) sum_occ(BOND_all)
+awk 'FILENAME==ARGV[1]{if($0!~/^ATOM|^HETATM/ || $NF=="XP")next;\
    nm=substr($0,13,4);gsub(" ","",nm);al=substr($0,17,1);if(al==" ")al="_";\
-   rn=substr($0,18,3);gsub(" ","",rn);ch=substr($0,22,1);if(ch==" ")ch="_";rs=substr($0,23,4)+0;\
+   rn=substr($0,18,3);gsub(" ","",rn);ch=substr($0,22,1);if(ch==" ")ch="_";rs=int(substr($0,23,4)+0);\
    o=substr($0,55,6)+0;occ[nm" "al" "rn" "ch" "rs]=o;tot+=o;next}\
+  /^BOND/{split($0,p,"|");split(p[2],q," - ");split(q[1],a," ");split(q[2],b," ");\
+   ka=a[1]" "a[2]" "a[3]" "a[4]" "(int(a[5]+0));kau=a[1]" _ "a[3]" "a[4]" "(int(a[5]+0));\
+   kb=b[1]" "b[2]" "b[3]" "b[4]" "(int(b[5]+0));kbu=b[1]" _ "b[3]" "b[4]" "(int(b[5]+0));\
+   oa=((ka in occ)?occ[ka]:((kau in occ)?occ[kau]:1));\
+   ob=((kb in occ)?occ[kb]:((kbu in occ)?occ[kbu]:1));\
+   w=(oa<ob?oa:ob);sbonds+=w;next}\
   /^NONBOND/{split($0,p,"|");split(p[2],q," - ");split(q[1],a," ");split(q[2],b," ");\
-   ka=a[1]" "a[2]" "a[3]" "a[4]" "(a[5]+0);kb=b[1]" "b[2]" "b[3]" "b[4]" "(b[5]+0);\
-   oa=((ka in occ)?occ[ka]:1);ob=((kb in occ)?occ[kb]:1);w=(oa<ob?oa:ob);\
+   ka=a[1]" "a[2]" "a[3]" "a[4]" "(int(a[5]+0));kau=a[1]" _ "a[3]" "a[4]" "(int(a[5]+0));\
+   kb=b[1]" "b[2]" "b[3]" "b[4]" "(int(b[5]+0));kbu=b[1]" _ "b[3]" "b[4]" "(int(b[5]+0));\
+   oa=((ka in occ)?occ[ka]:((kau in occ)?occ[kau]:1));\
+   ob=((kb in occ)?occ[kb]:((kbu in occ)?occ[kbu]:1));\
+   w=(oa<ob?oa:ob);\
    print w,$2,($5>0?$4/$5:9)}\
-  END{print "TOTOCC",tot}' $pdbfile ${t}_filtgeo.txt >! ${t}_nbw.txt
-set nbNval = `awk -v mode=$nbN '$1=="TOTOCC"{tot=$2;next} $3<1.2{s12+=$1} $3<1.0{s10+=$1} END{n=tot;if(mode=="vdw120")n=s12;if(mode=="vdw100")n=s10;print n}' ${t}_nbw.txt`
+  END{print "TOTOCC",tot,sbonds+0}' $pdbfile ${t}_filtgeo.txt >! ${t}_nbw.txt
+set nbNval = `awk -v mode=$nbN -v nbr=$nbratio '$1=="TOTOCC"{tot=$2;sb=$3;next} $3<1.2{s12+=$1} $3<1.0{s10+=$1} END{n=tot;if(mode=="vdw120")n=s12;if(mode=="vdw100")n=s10;if(mode=="bonds")n=nbr*sb;print n}' ${t}_nbw.txt`
 set nbN_int = `echo $nbNval | awk '{printf("%d",$1+0.5)}'`
+if( "$nbmode" == "bonds" ) then
+  awk -v nb=$nbonds -v occw=$occw '$1!="TOTOCC" && $2>0{s+=(occw?$1*$2:$2)} END{if(nb+0>0)print s/nb,nb,"avg_nonbond"}' ${t}_nbw.txt >> ${t}_avgs_v2.txt
+endif
 if( "$nbmode" == "occ" ) then
-  awk -v N=$nbNval '$1!="TOTOCC" && $2>0{s+=$1*$2} END{if(N>0)print s/N,N,"avg_nonbond"}' ${t}_nbw.txt >> ${t}_avgs_v2.txt
+  awk -v N=$nbNval '$1!="TOTOCC" && $2>0{s+=$1*$2} END{if(N+0>0)print s/N,N,"avg_nonbond"}' ${t}_nbw.txt >> ${t}_avgs_v2.txt
 endif
 awk '$NF=="clash"' ${t}_worsts.txt >! ${t}_worsts_v2.txt
 
 cat ${t}_avgs_v2.txt ${t}_worsts_v2.txt |\
-awk '{tag=$NF}\
+awk -v v20=$v20 -v pnn=$pnn '{tag=$NF}\
    {$0=tolower($0);gsub("cbetadev","cbdev");gsub("torsion","tors");gsub("chiral","chir")}\
    {key=$NF;gsub("avg_","",key)}\
    {energy=$1} energy<0{energy=0} energy>400{energy=400}\
@@ -890,8 +1003,8 @@ awk '{tag=$NF}\
    ssd=energy*Nrep[key];\
    print "print chisq("ssd","Nrep[key]"),\" Chisq ",tag,n"\"";next}\
    Nrep[key]==""{Nrep[key]=1}\
-   {delta=sqrt(energy);\
-    print "print softPnna("delta","Nrep[key]"),\" Pnn ",tag"\"";}' |\
+   {delta=sqrt(energy);cf=((v20 || pnn=="soft" || pnn=="blend_poly")?"softPnna":"phiPnn50");\
+    print "print "cf"("delta","Nrep[key]"),\" Pnn ",tag"\"";}' |\
 cat >! ${t}print.gnuplot
 
 cat ${t}gnuplot.in ${t}print.gnuplot |\
@@ -916,41 +1029,37 @@ echo -n "" >! ${t}_nbstat.txt
 # nbmode=bonds (default): energy = LJ itself (one well depth ~ one z^2 unit: Boltzmann inversion of correct models 1.0-1.2,
 # quantile slope 1-1.5, 2*eps/kT ~ 1 for eps ~ 0.1 kcal/mol at 100 K), N = number of (non-H) bonds, i.e. fixed by the
 # covalent structure; plus an average term mean = sum(LJ>0)/N_bonds through the same chi-square weight as the other averages
+set nb_fixedN = 0
 if( "$nbmode" == "bonds" ) then
-  awk '/^NONBOND/ && $2>0{++n;print "NONBOND",$2} END{for(i=n;i<'$nbonds';++i)print "NONBOND 0"}' ${t}_geo.txt >> ${t}_nbstat.txt
+  set nb_fixedN = $nbonds
+  awk -v occw=$occw '$1!="TOTOCC" && $2>0{w=(occw?$1:1);print "NONBOND",$2,w}' ${t}_nbw.txt >> ${t}_nbstat.txt
 else if( "$nbmode" == "occ" ) then
-  # outlier items: unweighted LJ by default (a clash is equally impossible in whichever conformer it occurs); nboutw=1: w*LJ
-  awk -v N=$nbN_int -v ow=$nboutw '$1!="TOTOCC" && $2>0{++n;print "NONBOND",(ow?$1*$2:$2)} END{for(i=n;i<N;++i)print "NONBOND 0"}' ${t}_nbw.txt >> ${t}_nbstat.txt
+  set nb_fixedN = `echo "$occw $nbNval $nbN_int" | awk '{print ($1?$2:$3)}'`
+  # outlier items: unweighted LJ inside Pnn by default (nboutw=1: w*LJ); when occw=1, item contribution is multiplied outside Pnn by w
+  awk -v ow=$nboutw -v occw=$occw '$1!="TOTOCC" && $2>0{w=(occw?$1:1);print "NONBOND",(ow?$1*$2:$2),w}' ${t}_nbw.txt >> ${t}_nbstat.txt
 else if( "$nbmode" != "physical" ) then
-  awk '/^NONBOND/ && $2<=0{print "NONBOND 0"}' ${t}_geo.txt >> ${t}_nbstat.txt
-  awk -v P0=$nbP0 -v k=$nbk '/^NONBOND/ && $2>0{E=($2>400?400:$2);\
-     print "print (-invnorm("P0"*exp(-"k"*"E")/2.0))**2, \" "$2"\""}' ${t}_geo.txt |\
+  set nb_fixedN = `awk -v occw=$occw '$1!="TOTOCC"{s+=(occw?$1:1)} END{print s+0}' ${t}_nbw.txt`
+  awk -v P0=$nbP0 -v k=$nbk -v occw=$occw '$1!="TOTOCC" && $2>0{E=($2>400?400:$2);w=(occw?$1:1);\
+     print "print (-invnorm("P0"*exp(-"k"*"E")/2.0))**2, \" "w"\""}' ${t}_nbw.txt |\
   gnuplot |&\
-  awk 'NF==2{print "NONBOND",$1+0}' >> ${t}_nbstat.txt
+  awk 'NF==2{print "NONBOND",$1+0,$2+0}' >> ${t}_nbstat.txt
 endif
 
 # v2 revision 1: aggregate every outlier of each Gaussian-deviate category.
-# items: category energy (energy = z^2), all items of the category (N = their number)
-( awk '/^BOND|^ANGLE|^TORS|^CHIR|^PLANE/{print $1,$2}' ${t}_geo.txt ;\
-  awk '{print "OMEGA",$2}' ${t}_allomegas.txt ;\
-  awk '{print "RAMA",$2}'  ${t}_ramalyze.txt ;\
-  awk '{print "ROTA",$2}'  ${t}_rotalyze.txt ;\
-  awk '{print "CBDEV",$2}' ${t}_cbetadev.txt ;\
-  cat ${t}_nbstat.txt ) |\
+# items: category energy weight (energy = z^2, weight = conformer occupancy w when occw=1 else 1)
+cat ${t}_items_9cat.txt ${t}_nbstat.txt |\
 sort -k1,1 -k2gr >! ${t}_v2items_in.txt
-# each item i of a category of N items gets the weight the old score gave the worst one, Pnn(z_i, N): the probability that
-# a deviate this large among N is not noise (pnn=exact: erf(z/sqrt2)**N, default; pnn=soft: the old softPnna).
-# A noise-only category then pays about what the old worst term did; every further real outlier adds its own term.
-awk '{++N[$1]} END{for(c in N)print "N",c,N[c]}' ${t}_v2items_in.txt |\
+# each item i of a category of N items gets Pnn(z_i, N) (or blendPnna / softPnna), multiplied outside by w when occw=1.
+awk -v nbf=$nb_fixedN '{N[$1]+=$3} END{if(nbf+0>0 && ("NONBOND" in N))N["NONBOND"]=nbf;for(c in N)if(N[c]+0>0)print "N",c,N[c]}' ${t}_v2items_in.txt |\
 cat - ${t}_v2items_in.txt |\
 awk -v pnn=$pnn '$1=="N"{N[$2]=$3;next}\
-  {c=$1;E=$2+0;++k[c]} E<=0{next}\
-  {Ec=(E>400?400:E);f=(pnn=="exact"?"Pnn":"softPnna");\
-   print "print "f"("sqrt(Ec)","N[c]"),\" "c" "k[c]" "N[c]" "E"\""}' |\
+  {c=$1;E=$2+0;w=$3+0;++k[c]} E<=0 || w<=0{next}\
+  {Ec=(E>400?400:E);f=(pnn=="blend"?"blendPnn":(pnn=="blend_poly"?"blendPoly":(pnn=="exact"?"Pnn":"softPnna")));\
+   print "print "f"("sqrt(Ec)","N[c]"),\" "c" "k[c]" "N[c]" "E" "w"\""}' |\
 cat ${t}gnuplot.in - |\
 gnuplot >&! ${t}_v2pnn.txt
-# Pnn category k N energy -> weighted item: Pnn*softened energy
-awk 'NF==5{P=$1+0;if(P<1e-30)P=0;E=$5+0;e=E;if(e>10)e=10+log(e)-log(10);printf("%.6g %s %s %s %.6g %s\n",P*e,$2,$3,$4,P,E)}' ${t}_v2pnn.txt |\
+# Pnn category k N energy w -> weighted item: [w*]Pnn*softened energy
+awk -v occw=$occw 'NF==6{P=$1+0;if(P<1e-30)P=0;E=$5+0;w=$6+0;e=E;if(e>10)e=10+log(e)-log(10);val=(occw?w*P*e:P*e);printf("%.6g %s %s %s %.6g %s\n",val,$2,$3,$4,P,E)}' ${t}_v2pnn.txt |\
 sort -gr >! ${outprefix}_v2items.txt
 # wE_item category k N Pnn energy
 
@@ -967,7 +1076,7 @@ awk '$1=="avgterm" && $NF~/^avg_/{c=$NF;gsub("avg_","",c);c=toupper(c);if(c=="CH
   $1=="outlier"{c=$3;out[c]+=$2;if($2+0>0.01)++nout[c];N[c]=$5;next}\
   $1=="nonbond"{nb=$2;nnb=$3}\
   END{printf("%-8s %12s %8s %8s %10s\n","category","outliers","n>0.01","N","average");\
-    for(c in out)printf("%-8s %12.4f %8d %8d %10.4f\n",c,out[c],nout[c],N[c],avg[c]);\
+    for(c in out)printf("%-8s %12.4f %8d %8s %10.4f\n",c,out[c],nout[c],N[c],avg[c]);\
     for(c in avg)if(!(c in out))printf("%-8s %12s %8s %8s %10.4f\n",c,"-","-","-",avg[c]);\
     printf("%-8s %12.4f %8d %8s %10s  (physical: sum of repulsive LJ, no weight; in wE only if nbmode physical/both)\n","NB_PHYS",nb,nnb,"contacts","-")}' |\
 cat >! ${outprefix}_v2terms.txt

@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
 """wE_v2.py: Python port of molprobify_v2.com, the version-2 weighted energy (wE) of the Untangle Challenge.
 
-Reproduces claude_numbers/wE_v2/molprobify_v2.com (md5 c461987c, 23 Oct 2026) term by term, including the awk/gnuplot
-rounding of intermediate numbers to 6 significant digits, so the printed wE matches the tcsh scorer.  Documentation:
-WE_V2.md next to this file.
+Reproduces claude_numbers/wE_v2/molprobify_v2.com term by term, including the awk/gnuplot rounding of intermediate
+numbers to 6 significant digits (round=1), so the printed wE matches the tcsh scorer.  Documentation: WE_V2.md next to
+this file.
+
+Defaults (6 Dec 2026):
+    pnn=blend p0=0.0027 occw=1 nbmode=occ nbN=bonds nbratio=3.5 cbsigma=0.032 cbdof=3 cdl=True csda=0.6 round=1
+    - Polynomial-free outlier weight Pnn(z, Ng) * Phi(|z| - z50(Ng)) with Ng = max(N, ln(2)/(-ln(1 - p0))).
+    - Conformer occupancy weighting (occw=1) and bond-ratio nonbond count (nbN=bonds, nbratio=3.5) for K-split invariance.
+    - Legacy options: v20=1 (or legacy=1: pnn=exact, occw=0, nbN=occ), pnn=soft (v1 softPnna), pnn=blend_poly (soft3).
+    - Counter-fit options: overridefile=FILE, fullgeo=/clashes=/cbdevlog=/outprefix=, cdl_interp=0|1, clashsplit=0|1,
+      idealeff=FILE (cdl=False), drop=CATS.
 
 Backends (backend=auto|mmtbx|cli):
     - In-process mmtbx (default under phenix.python when keep/workdir are not set): builds the model and restraints once
@@ -13,7 +21,7 @@ Backends (backend=auto|mmtbx|cli):
       molprobity and geometry_minimization (optionally in parallel with jobs=N), then scores the output files.
 
 Usage (same key=value style as the tcsh scorer):
-    wE_v2.py model.pdb [model2.pdb ...] [ligand.cif ...] [nbmode=occ] [nbN=occ] [cbsigma=0.032] ...
+    wE_v2.py model.pdb [model2.pdb ...] [ligand.cif ...] [p0=0.0027] [nbN=bonds] [cbsigma=0.032] [v20=1] ...
         scores one or more PDB models (batch mode amortizes Python/cctbx/table startup across models).
     wE_v2.py model.pdb geo=x.geo rama=r.log rota=o.log cbdev=c.log [coot=molprobity_coot.py]
         scores outputs you already have (no phenix needed; the pdb is read for occupancies only).
@@ -23,7 +31,7 @@ Python API:
     rs = wE_v2.score_models(['m1.pdb', 'm2.pdb'])             # batch scoring in one warm process
     scorer = wE_v2.ModelScorer('template.pdb')                # build topology/restraints once, re-score new coordinates
     r = scorer.score_sites(new_sites_cart)
-    r = wE_v2.score_files(pdb, geo, rama, rota, cbdev, coot)  # existing outputs (~5x faster .geo parser)
+    r = wE_v2.score_files(pdb, geo, rama, rota, cbdev, coot)  # existing outputs (~0.38 s on 1aho)
     wE_v2.score_items(...)                                    # bring your own deviates (see WE_V2.md)
 Needs only the Python 3.6+ standard library for score_files / score_items / backend=cli.
 """
@@ -31,7 +39,8 @@ import contextlib, math, os, re, sys, json, shutil, subprocess, tempfile
 
 DEFAULTS = dict(
     nbmode='occ',      # occ (default) | bonds | stat | physical | both
-    nbN='occ',         # occ: total atom occupancy | vdw120 | vdw100 (occupancy-weighted contacts within 1.2 / 1.0 x vdW)
+    nbN='bonds',       # bonds (default): nbratio * sum_occ(BOND_all) | occ: total atom occupancy | vdw120 | vdw100
+    nbratio=3.5,       # nonbonds-per-bond multiplier when nbN='bonds' (~3.5 first-shell <1.2 r0 contacts per covalent bond)
     nboutw=0,          # 1: multiply nonbond OUTLIER energies inside Pnn by occupancy (legacy; prefer occw=1)
     nbphysw=0.0,       # >0: add nbphysw * sum(min(occ_a,occ_b) * soft(LJ+)) for smooth mild-bump packing sensitivity
     nbP0=1.045e-3,     # nbmode=stat tail: P(LJ' >= LJ) = nbP0 exp(-nbk LJ)
@@ -40,10 +49,15 @@ DEFAULTS = dict(
     cbdof=3,           # 3: Maxwell (3D distance); 2: Rayleigh
     cbmode='lovell',   # lovell (default: phenix.cbetadev fixed targets) | cdl (each residue's own .geo/CDL ideals)
     clashmode='probe', # probe (default: v1/v2 worst*n at -0.40 A) | smooth (C0 onset at -0.40 A, per-item Pnn) | none
-    occw=0,            # 1: weight items and category N by conformer occupancy (K-split conformer invariant)
+    clashsplit=0,      # 1: clashscore (reduce + probe) once per altloc letter on that letter's atoms plus the blank ones,
+                       #    clashes joined (a clash between two blank atoms counted once, its worst overlap); reduce's H
+                       #    placement with 3+ alternates at once falls back and makes clashes (counter-fit, 27 Nov)
+    occw=1,            # 1 (default): weight items and category N by conformer occupancy (K-split conformer invariant); 0: unweighted
     nscale=1.0,        # multiplier on category N inside Pnn(z, nscale*N); e.g. 10 suppresses noise-max seed scatter
-    stable=0,          # 1: preset enabling round=0, cdl_interp=1, nscale=10, clashmode=smooth, occw=1, nbphysw=0.1
-    pnn='exact',       # exact: erf(z/sqrt2)**N; soft: v1's softPnna
+    stable=0,          # 1: factory preset (round=0, cdl_interp=1, nscale=10, clashmode=smooth, occw=1, nbphysw=0.1, pnn=exact, nbN=occ)
+    v20=0,             # 1 (or legacy=1): restore Oct-Nov 2026 v2.0 defaults (pnn=exact, occw=0, nbN=occ)
+    pnn='blend',       # blend (default, polynomial-free): Pnn(z, Ng) * Phi(|z| - z50(Ng)); exact | soft (legacy softPnna) | blend_poly
+    p0=0.0027,         # singleton (N=1) two-sided p-value where the floor weight is 0.5: N_floor = ln(2)/(-ln(1 - p0)); p0=1 disables
     csda=0.6,          # const_shrink_donor_acceptor for phenix.geometry_minimization
     cdl=True,          # conformation-dependent library for phenix.geometry_minimization
     cdl_interp=0,      # 1: interpolate CDL ideals between phi/psi bins; 0: phenix default
@@ -53,6 +67,10 @@ DEFAULTS = dict(
     backend='auto',    # auto (mmtbx if available and not keep/workdir, else cli) | mmtbx | cli
     jobs=1,            # max concurrent phenix subprocesses when backend=cli (1..5)
     overridefile='',   # TORSION/BOND/... OVERRIDE lines (counter-fit): new ideal and sigma for named restraints
+    idealeff='',       # phenix .eff whose geometry_restraints.edits set the ideals (and sigmas) of the restraints they name,
+                       #    e.g. AIMNet2 targets (aquaref's aq_targets.py); mmtbx backend only, needs cdl=False (counter-fit)
+    drop='',           # comma list of categories left out of wE (BOND ANGLE TORSION CHIR PLANE OMEGA RAMA ROTA CBDEV NONBOND
+                       #    CLASH); the counter-fit files are written as usual
 )
 
 STABLE_PRESET = dict(
@@ -62,6 +80,14 @@ STABLE_PRESET = dict(
     clashmode='smooth',
     occw=1,
     nbphysw=0.1,
+    pnn='exact',
+    nbN='occ',
+)
+
+V20_PRESET = dict(
+    pnn='exact',
+    occw=0,
+    nbN='occ',
 )
 
 CATEGORIES = ['BOND', 'ANGLE', 'TORSION', 'CHIR', 'PLANE', 'OMEGA', 'RAMA', 'ROTA', 'CBDEV', 'NONBOND']
@@ -85,18 +111,26 @@ def _normalize_opts(opts):
     for k, v in (opts or {}).items():
         if k == 'round_numbers':
             k = 'round'
+        elif k == 'legacy':
+            k = 'v20'
+        elif k == 'pnn_p0':
+            k = 'p0'
         elif k == 'override' or k.startswith('override'):
             k = 'overridefile'
         if k not in DEFAULTS:
             raise ValueError('unknown option %r' % (k,))
         mapped[k] = v
     o = dict(DEFAULTS)
+    if 'v20' in mapped and _as_bool(mapped['v20'], 'v20'):
+        o.update(V20_PRESET)
     if 'stable' in mapped and _as_bool(mapped['stable'], 'stable'):
         o.update(STABLE_PRESET)
     o.update(mapped)
     o['nboutw'] = int(_as_bool(o['nboutw'], 'nboutw'))
     o['occw'] = int(_as_bool(o['occw'], 'occw'))
+    o['clashsplit'] = int(_as_bool(o['clashsplit'], 'clashsplit'))
     o['stable'] = int(_as_bool(o['stable'], 'stable'))
+    o['v20'] = int(_as_bool(o['v20'], 'v20'))
     o['round'] = int(_as_bool(o['round'], 'round'))
     o['cdl'] = _as_bool(o['cdl'], 'cdl')
     o['cdl_interp'] = int(_as_bool(o['cdl_interp'], 'cdl_interp'))
@@ -104,29 +138,44 @@ def _normalize_opts(opts):
     o['jobs'] = int(o['jobs'])
     o['cbmode'] = str(o['cbmode']).strip().lower()
     o['clashmode'] = str(o['clashmode']).strip().lower()
+    o['pnn'] = str(o['pnn']).strip().lower()
+    if o['pnn'] == 'soft3':
+        o['pnn'] = 'blend_poly'
     if o['cbdof'] not in (2, 3):
         raise ValueError('invalid cbdof=%r (expected 2 or 3)' % (o['cbdof'],))
     if o['jobs'] < 1:
         raise ValueError('invalid jobs=%r (expected >= 1)' % (o['jobs'],))
     if o['nbmode'] not in ('occ', 'bonds', 'stat', 'physical', 'both'):
         raise ValueError('invalid nbmode=%r (expected occ|bonds|stat|physical|both)' % (o['nbmode'],))
-    if o['nbN'] not in ('occ', 'vdw120', 'vdw100'):
-        raise ValueError('invalid nbN=%r (expected occ|vdw120|vdw100)' % (o['nbN'],))
+    if o['nbN'] not in ('occ', 'bonds', 'vdw120', 'vdw100'):
+        raise ValueError('invalid nbN=%r (expected occ|bonds|vdw120|vdw100)' % (o['nbN'],))
     if o['cbmode'] not in ('lovell', 'cdl'):
         raise ValueError('invalid cbmode=%r (expected lovell|cdl)' % (o['cbmode'],))
     if o['clashmode'] not in ('probe', 'smooth', 'none'):
         raise ValueError('invalid clashmode=%r (expected probe|smooth|none)' % (o['clashmode'],))
-    if o['pnn'] not in ('exact', 'soft'):
-        raise ValueError('invalid pnn=%r (expected exact|soft)' % (o['pnn'],))
+    if o['pnn'] not in ('blend', 'exact', 'soft', 'blend_poly'):
+        raise ValueError('invalid pnn=%r (expected blend|exact|soft|blend_poly)' % (o['pnn'],))
     if o['backend'] not in ('auto', 'mmtbx', 'cli'):
         raise ValueError('invalid backend=%r (expected auto|mmtbx|cli)' % (o['backend'],))
-    for k in ('nbP0', 'nbk', 'nbphysw', 'nscale', 'cbsigma', 'sigomega', 'csda'):
+    for k in ('nbP0', 'nbk', 'nbratio', 'nbphysw', 'nscale', 'p0', 'cbsigma', 'sigomega', 'csda'):
         o[k] = float(o[k])
+    if o['nbratio'] <= 0.0:
+        raise ValueError('invalid nbratio=%r (expected > 0)' % (o['nbratio'],))
+    if not (0.0 < o['p0'] <= 1.0):
+        raise ValueError('invalid p0=%r (expected 0 < p0 <= 1)' % (o['p0'],))
     if o['nbphysw'] < 0.0:
         raise ValueError('invalid nbphysw=%r (expected >= 0)' % (o['nbphysw'],))
     if o['nscale'] <= 0.0:
         raise ValueError('invalid nscale=%r (expected > 0)' % (o['nscale'],))
     o['overridefile'] = str(o['overridefile'] or '')
+    o['idealeff'] = str(o['idealeff'] or '')
+    if o['idealeff'] and o['cdl']:
+        raise ValueError('idealeff needs cdl=False (CDL rewrites the backbone ideals the edits set)')
+    drop = o['drop'] if isinstance(o['drop'], (list, tuple)) else str(o['drop'] or '').replace(',', ' ').split()
+    o['drop'] = tuple(sorted(set(c.upper() for c in drop)))
+    for c in o['drop']:
+        if c not in CATEGORIES + ['CLASH']:
+            raise ValueError('invalid drop category %r (expected some of %s CLASH)' % (c, ' '.join(CATEGORIES)))
     return o
 
 # ---------------------------------------------------------------------------------------------------------------- numbers
@@ -250,7 +299,7 @@ def pnn(z, n):
     return math.erf(abs(z) / math.sqrt(2)) ** n
 
 def soft_pnna(z, n):
-    """v1's approximation of pnn (still used for the probe CLASH term)"""
+    """v1's polynomial approximation of pnn (preserved as legacy option pnn='soft' / v20=1)"""
     a2, a1, a0, mx, my, y0 = -0.0192266, 0.751694, 1.12482, 0.21805, 0.736621, 1.0
     logn = 0.0 if n <= 0 else math.log10(n)
     asig = a2 * logn ** 2 + a1 * logn + a0
@@ -258,6 +307,33 @@ def soft_pnna(z, n):
     v = -(abs(z / asig) ** expo)
     v = max(-1000.0, min(1000.0, v))
     return 1 - 2.0 ** v
+
+def _n_p0(p0):
+    """Equivalent trial count N_floor where a singleton deviate of two-sided tail p-value p0 has Pnn = (1 - p0)^N_floor = 0.5."""
+    if p0 >= 1.0:
+        return 0.0
+    return math.log(2.0) / (-math.log1p(-p0))
+
+def z50_pnn(n):
+    """Exact z >= 0 where Pnn(z, n) = erf(z / sqrt(2))**n = 0.5 (zero polynomial approximation)."""
+    if n <= 0.0:
+        return 0.0
+    q = -math.expm1(-math.log(2.0) / float(n))
+    return -ndtri(0.5 * q) if q > 0.0 else float('inf')
+
+def phi_p50(z, n):
+    """Exact N=1 Gaussian shoulder Phi(|z| - z50(n)) = 0.5 * erfc((z50(n) - |z|) / sqrt(2))."""
+    return 0.5 * math.erfc((z50_pnn(n) - abs(z)) / math.sqrt(2.0))
+
+def pnn_blend(z, n, p0=0.0027):
+    """Polynomial-free C^inf blend: Pnn(z, Ng) * Phi(|z| - z50(Ng)) with Ng = max(n, N_floor(p0))."""
+    ng = max(float(n), _n_p0(p0))
+    return pnn(z, ng) * phi_p50(z, ng)
+
+def pnn_blend_poly(z, n, p0=0.0027):
+    """Legacy polynomial blend: Pnn(z, Ng) * softPnna(z, Ng) with Ng = max(n, N_floor(p0))."""
+    ng = max(float(n), _n_p0(p0))
+    return pnn(z, ng) * soft_pnna(z, ng)
 
 _TWO_M16 = 2.0 ** (-1.0 / 6.0)
 
@@ -840,7 +916,14 @@ def score_items(items, averages, clashes=(), nb_phys=0.0, opts=None):
                 continue
             Ec = min(E, 400.0)
             z = r6(math.sqrt(Ec))
-            P = pnn(z, N_pnn) if o['pnn'] == 'exact' else soft_pnna(z, N_pnn)
+            if o['pnn'] == 'blend':
+                P = pnn_blend(z, N_pnn, o['p0'])
+            elif o['pnn'] == 'exact':
+                P = pnn(z, N_pnn)
+            elif o['pnn'] == 'blend_poly':
+                P = pnn_blend_poly(z, N_pnn, o['p0'])
+            else:
+                P = soft_pnna(z, N_pnn)
             if P == 0.0:                      # gnuplot drops an underflowed result ("undefined value"): item not listed
                 continue
             P = r15(P)
@@ -861,7 +944,9 @@ def score_items(items, averages, clashes=(), nb_phys=0.0, opts=None):
         worst = max(clashes)
         raw_e1 = max(0.0, 1.0 + worst * n)
         e1 = g6(math.sqrt(raw_e1) ** 2) if rnd else raw_e1
-        w = r15(soft_pnna(r6(math.sqrt(min(e1, 400.0))), n))
+        zc = r6(math.sqrt(min(e1, 400.0)))
+        use_poly = bool(o['v20'] or o['stable'] or o['pnn'] in ('soft', 'blend_poly'))
+        w = r15(soft_pnna(zc, n) if use_poly else phi_p50(zc, n))
         weighted.append((r6((soft(e1) + n) * w), 'clash'))
     wE = r6(sum(v for v, *_ in out_items) + sum(v for v, _ in weighted) + nb_phys)
     out_items.sort(key=lambda x: (x[0], x[4], x[5], x[1], -x[2]), reverse=True)
@@ -998,19 +1083,23 @@ def _score_parsed(full, ramas, rotas, cbs, clashes, get_occ_fn, o, ovr=None):
         nbonds = r6(sum(w for _, w in by['BOND'])) if occw else len(by['BOND'])
         if occw:
             w_pos = [(r['energy'], rec_occ(r)) for r in nonbond if r['energy'] > 0]
-            nbitems = (w_pos, nbonds)
+            nbitems = (w_pos, nbonds) if nbonds > 0 else []
             if nbonds > 0:
                 averages['nonbond'] = (r6(sum(w * e for e, w in w_pos) / nbonds), nbonds)
         else:
-            nbitems = pos + [0.0] * max(0, nbonds - len(pos))
+            nbitems = (pos, nbonds) if nbonds > 0 else []
             if nbonds > 0:
                 averages['nonbond'] = (r6(sum(pos) / nbonds), nbonds)
         nbinfo = dict(N=nbonds)
     elif o['nbmode'] == 'occ':
         w_lj = []
-        s12 = s10 = 0.0
+        s12 = s10 = sbonds = 0.0
         for r in filt:
-            if r['key'] != 'NONBOND':
+            kr = r['key']
+            if kr == 'BOND':
+                sbonds += rec_occ(r)
+                continue
+            if kr != 'NONBOND':
                 continue
             w = rec_occ(r)
             ideal = r['ideal']
@@ -1021,16 +1110,16 @@ def _score_parsed(full, ramas, rotas, cbs, clashes, get_occ_fn, o, ovr=None):
                 s10 += w
             if r['energy'] > 0:
                 w_lj.append((r6(w), r['energy']))
-        N = r6({'vdw120': s12, 'vdw100': s10}.get(o['nbN'], tot))
+        N = r6({'vdw120': s12, 'vdw100': s10, 'bonds': o['nbratio'] * r6(sbonds)}.get(o['nbN'], tot))
         if N > 0:
             averages['nonbond'] = (r6(sum(w * e for w, e in w_lj) / N), N)
         if occw:
-            nbitems = ([((r6(w * e) if o['nboutw'] else e), w) for w, e in w_lj], N)
+            nbitems = ([((r6(w * e) if o['nboutw'] else e), w) for w, e in w_lj], N) if N > 0 else []
         else:
             Nint = int(N + 0.5)
             posw = [(r6(w * e) if o['nboutw'] else e) for w, e in w_lj]
-            nbitems = posw + [0.0] * max(0, Nint - len(posw))
-        nbinfo = dict(N=N, total_occupancy=r6(tot), nb_occ_phys=nb_occ_phys)
+            nbitems = (posw, Nint) if Nint > 0 else []
+        nbinfo = dict(N=N, total_occupancy=r6(tot), b_all_occ=r6(sbonds), nb_occ_phys=nb_occ_phys)
     elif o['nbmode'] in ('stat', 'both'):
         if occw:
             N_all = r6(sum(rec_occ(r) for r in nonbond))
@@ -1055,6 +1144,15 @@ def _score_parsed(full, ramas, rotas, cbs, clashes, get_occ_fn, o, ovr=None):
         items['CLASH'] = (smooth_clashes, N_cl)
     add = nb_phys[0] if o['nbmode'] in ('physical', 'both') else 0.0
     nb_occ_add = r6(o['nbphysw'] * nb_occ_phys) if o['nbphysw'] > 0.0 else 0.0
+    avg_of = dict(BOND='bond', ANGLE='angle', TORSION='torsion', CHIR='chiral', PLANE='plane', OMEGA='omega',
+                  RAMA='rama', ROTA='rota', CBDEV='CBdev', NONBOND='nonbond', CLASH='clash')
+    for c in o['drop']:
+        items.pop(c, None)
+        averages.pop(avg_of[c], None)
+        if c == 'CLASH':
+            probe_energies = []
+        if c == 'NONBOND':
+            add = nb_occ_add = 0.0
     res = score_items(items, averages, probe_energies, add + nb_occ_add, o)
     if nb_occ_add > 0.0:
         res['weighted'].append((nb_occ_add, 'nb_occ_phys'))
@@ -1078,6 +1176,10 @@ def score_files(pdb, geo, rama, rota, cbdev, coot=None, fullgeo=None, clashes=No
     """Score existing phenix outputs exactly as molprobify_v2.com does.
     fullgeo / clashes / cbdevlog / outprefix: also write counter-fit's files (see write_counterfit_files)."""
     o = _normalize_opts(opts)
+    if o['clashsplit']:
+        raise ValueError('clashsplit=1 needs the in-process mmtbx backend (phenix.molprobity scores all alternates at once)')
+    if o['idealeff']:
+        raise ValueError('idealeff needs the in-process mmtbx backend (the restraints are built there)')
     rnd = bool(o['round'])
     ovr = read_overrides(o['overridefile'])
     full = parse_geo(geo, rnd, _fast_nb=True)
@@ -1527,6 +1629,37 @@ def _extract_restraint_records(grm, sites_cart, site_labels, origin_ids, round_n
                                      sigma=r6(sig), atoms=make_atoms_lbls(v.labels)))
     return recs
 
+class _JoinedClashes(object):
+    """the per-conformer clashscore runs' outliers as one result (results, and as_coot_data as mmtbx's clashscore has it)"""
+    def __init__(self, results):
+        self.results = results
+
+    def as_coot_data(self):
+        return [(r.atoms_info[0].id_str(), r.atoms_info[1].id_str(), r.overlap, r.xyz)
+                for r in self.results if r.is_outlier()]
+
+def _clashscore(M, ph, split=False):
+    """mmtbx clashscore as molprobify runs it (reduce rebuilds every H, then probe); split: once per altloc letter on
+    that letter's atoms plus the blank ones (probe never pairs different letters anyway), a clash between two blank atoms
+    (it can come from every letter's run) kept once, with its worst overlap"""
+    kw = dict(fast=False, condensed_probe=False, keep_hydrogens=False, nuclear=False)
+    letters = sorted(set(ag.altloc for ag in ph.atom_groups() if ag.altloc.strip())) if split else []
+    if len(letters) < 2:
+        return M['clashscore'](pdb_hierarchy=ph, **kw)
+    out, blank = [], {}
+    for L in letters:
+        sel = M['flex'].bool([a.parent().altloc.strip() in ('', L) for a in ph.atoms()])
+        for r in M['clashscore'](pdb_hierarchy=ph.select(sel), **kw).results:
+            if not r.is_outlier():
+                continue
+            if any(a.altloc.strip() for a in r.atoms_info):
+                out.append(r)
+                continue
+            key = tuple(a.id_str() for a in r.atoms_info)
+            if key not in blank or r.overlap < blank[key].overlap:
+                blank[key] = r
+    return _JoinedClashes(out + list(blank.values()))
+
 def _extract_validation_lists(M, raw_ph, cl_ph, o, full=None, ovr=None, include_clashes=True, need_clash_file=False, log=sys.stderr):
     """Run ramalyze, rotalyze, cbetadev on raw_ph and (optionally) clashscore on cl_ph in-process."""
     rnd = bool(o['round'])
@@ -1578,8 +1711,7 @@ def _extract_validation_lists(M, raw_ph, cl_ph, o, full=None, ovr=None, include_
     clashes, cl_res = [], None
     if include_clashes and (o['clashmode'] != 'none' or need_clash_file):
         try:
-            cl_res = M['clashscore'](pdb_hierarchy=cl_ph, fast=False, condensed_probe=False,
-                                     keep_hydrogens=False, nuclear=False)
+            cl_res = _clashscore(M, cl_ph, split=bool(o['clashsplit']))
             if o['clashmode'] != 'none':
                 for r in cl_res.results:
                     if r.is_outlier():
@@ -1613,6 +1745,25 @@ def _write_counterfit_mmtbx(pdb, model, cl_res, cb_res, ovr, cdl_cb_entries=None
             else:
                 cb_res.show_old_output(out=f, verbose=True, prefix=prefix)
 
+def _gm_params(M, o):
+    """the scorer's geometry_minimization parameters, with idealeff's geometry_restraints.edits (a phenix.refine .eff:
+    an outer refinement { } is dropped)"""
+    if o['idealeff']:
+        import iotbx.phil
+        text = open(o['idealeff']).read()
+        m = re.match(r'\s*refinement\s*\{(.*)\}\s*$', text, re.S)
+        p = M['gm_master'].fetch(source=iotbx.phil.parse(m.group(1) if m else text)).extract()
+        e = p.geometry_restraints.edits
+        if not (len(e.bond) + len(e.angle) + len(e.dihedral)):
+            raise ValueError('idealeff=%s: no geometry_restraints.edits read' % o['idealeff'])
+    else:
+        p = M['gm_master'].extract()
+    p.stop_for_unknowns = False
+    p.pdb_interpretation.allow_polymer_cross_special_position = True
+    p.pdb_interpretation.const_shrink_donor_acceptor = o['csda']
+    p.pdb_interpretation.restraints_library.cdl = o['cdl']
+    return p
+
 def _parse_cif_objects(M, cifs):
     return [(os.path.abspath(c), M['cif'].reader(file_path=os.path.abspath(c), strict=False).model()) for c in cifs]
 
@@ -1635,11 +1786,7 @@ def _score_model_mmtbx(pdb, cif_objects=(), o=None, cf=None, log=sys.stderr):
             sites_cart=pdb_inp.atoms().extract_xyz(), buffer_layer=10)
         cs = box.crystal_symmetry()
 
-    p = M['gm_master'].extract()
-    p.stop_for_unknowns = False
-    p.pdb_interpretation.allow_polymer_cross_special_position = True
-    p.pdb_interpretation.const_shrink_donor_acceptor = o['csda']
-    p.pdb_interpretation.restraints_library.cdl = o['cdl']
+    p = _gm_params(M, o)
 
     null = M['null_out']()
     with _cdl_interp_context(M, bool(o['cdl_interp'])):
@@ -1693,11 +1840,7 @@ class ModelScorer(object):
             cs = box.crystal_symmetry()
         cif_objects = _parse_cif_objects(M, cifs)
 
-        p = M['gm_master'].extract()
-        p.stop_for_unknowns = False
-        p.pdb_interpretation.allow_polymer_cross_special_position = True
-        p.pdb_interpretation.const_shrink_donor_acceptor = self.opts['csda']
-        p.pdb_interpretation.restraints_library.cdl = self.opts['cdl']
+        p = _gm_params(M, self.opts)
 
         null = M['null_out']()
         with _cdl_interp_context(M, bool(self.opts['cdl_interp'])):
@@ -1906,6 +2049,10 @@ def score_model(pdb, cifs=(), workdir=None, keep=False, log=sys.stderr, fullgeo=
             raise RuntimeError('backend=mmtbx requires phenix.python (mmtbx/iotbx not importable)')
         cif_objs = _parse_cif_objects(M, cifs)
         return _score_model_mmtbx(pdb, cif_objs, o, cf=cf, log=log)
+    if o['clashsplit']:
+        raise ValueError('clashsplit=1 needs the in-process mmtbx backend (phenix.molprobity scores all alternates at once)')
+    if o['idealeff']:
+        raise ValueError('idealeff needs the in-process mmtbx backend (the restraints are built there)')
     tmp = workdir or _mkdtemp()
     os.makedirs(tmp, exist_ok=True)
     try:
@@ -1958,7 +2105,7 @@ def main(argv):
             elif k in ('geo', 'rama', 'rota', 'cbdev', 'coot', 'json', 'items', 'workdir', 'keep',
                        'fullgeo', 'clashes', 'cbdevlog', 'outprefix'):
                 files[k] = v
-            elif k in DEFAULTS or k == 'round_numbers':
+            elif k in DEFAULTS or k in ('round_numbers', 'legacy', 'pnn_p0'):
                 opts[k] = v
             elif k == 'override' or k.startswith('override'):      # the tcsh takes any override* key
                 opts['overridefile'] = v

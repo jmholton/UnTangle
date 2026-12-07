@@ -5,7 +5,9 @@
 formula, so you can also compute wE v2 from your own geometry code without phenix.
 
 - **Source of truth:** octamus1 `/petabyte/home/jamesh/projects/build_challenge/1aho/claude_numbers/wE_v2/molprobify_v2.com`
-  (md5 e247bc5f, 24 Nov 2026 chain + Rama-modulo fix; fe6e46ab / c461987c before; copy: `erudition/molprobify_v2.com`). It is
+  (md5 `f0e8da1d`, 6 Dec 2026 polynomial-free `pnn=blend` + `occw=1` + `nbN=bonds`; `9ac4d200` / `7f4b6fdf` / `ae036bcb` /
+  `e247bc5f` / `fe6e46ab` / `c461987c` before; copy: `erudition/molprobify_v2.com`, `molprobify_v2.csh`). Python scorer:
+  `wE_v2.py` (md5 `64552af0`; `53108602` before docstring update). `molprobify_v2.com` is
   a copy of the Challenge scorer `/petabyte/home/jamesh/Develop/molprobify_runme.com` (v1, md5 9397c563 since the 24 Nov chain
   fix; da46cf17 before) with the revisions below.
 - **Evidence and history:** `NUMBERS.md` `[N:wE-v2]` (tests on the Challenge models, calibration of every constant).
@@ -36,18 +38,20 @@ r = wE_v2.score_items(items, averages, clashes)                     # your own d
 The last line printed is `weighted energy (wE): X`, as in the tcsh scorer, so existing log parsers work (in multi-PDB batch mode
 each model prints `=== <pdb> ===` followed by its table and `weighted energy (wE): X`, and `json=` writes a list of summaries).
 Needs only the Python 3.6+ standard library for `score_files`, `score_items`, and `backend=cli`. On octamus1 nodes there is no
-`python3`: use `/programs/phenix-2.1rc2-6037/phenix_bin/phenix.python` (also the phenix on the default PATH there).
+`python3`: use `/petabyte/home/programs/phenix-2.1rc2-6037/phenix_bin/phenix.python` (also the phenix on the default PATH there).
 
-Options (defaults are the tcsh defaults): `nbmode=occ|bonds|stat|physical|both`, `nbN=occ|vdw120|vdw100`, `nboutw=0|1`,
-`nbphysw=0.0`, `cbsigma=0.032`, `cbdof=3|2`, `cbmode=lovell|cdl`, `clashmode=probe|smooth|none`, `occw=0|1`, `nscale=1.0`,
-`stable=0|1`, `pnn=exact|soft`, `csda=0.6`, `cdl=True|False`, `cdl_interp=0|1`, `ignore=ARGH[,HOHH,HBON]`,
+Options (defaults are the tcsh defaults): `nbmode=occ|bonds|stat|physical|both`, `nbN=bonds|occ|vdw120|vdw100`,
+`nbratio=3.5`, `nboutw=0|1`, `nbphysw=0.0`, `cbsigma=0.032`, `cbdof=3|2`, `cbmode=lovell|cdl`, `clashmode=probe|smooth|none`,
+`clashsplit=0|1`, `occw=1|0`, `nscale=1.0`, `stable=0|1`, `v20=0|1` (`legacy=0|1`), `pnn=blend|exact|soft|blend_poly`,
+`p0=0.0027` (`pnn_p0=`, `0 < p0 <= 1`), `csda=0.6`, `cdl=True|False`, `cdl_interp=0|1`, `idealeff=FILE`, `drop=CATS`,
+`ignore=ARGH[,HOHH,HBON]`,
 `nbP0=1.045e-3`, `nbk=0.667`, `sigomega=4.01398721805631`, `round=1|0` (`round_numbers=True|False`), `backend=auto|mmtbx|cli`,
 `jobs=1..5` (concurrent subprocesses when `backend=cli`). Invalid option names, invalid option values, unknown positional
 arguments, incomplete `score_files` CLI inputs (`geo=`, `rama=`, `rota=`, `cbdev=`), or single-model output options
 (`workdir=`, `items=`, `fullgeo=`, `clashes=`, `cbdevlog=`, `outprefix=`) combined with multiple PDB files raise a `ValueError`
 (API) or exit non-zero (CLI). `overridefile=FILE` (and any `override*=` key) and counter-fit's files are described under
-"Counter-fit files and overrides" below; the low-scatter/smooth options (`stable=1`, `nscale=`, `occw=`, `clashmode=`,
-`nbphysw=`, `cbmode=`) are described under "Stabilization options (factory / trajectory mode)". Not ported: the refmac/phenix
+"Counter-fit files and overrides" below; legacy (`v20=1`) and smooth trajectory options (`stable=1`, `nscale=`, `occw=`,
+`clashmode=`, `nbphysw=`, `cbmode=`) are described under "Presets and stabilization options". Not ported: the refmac/phenix
 fudge-restraint files (`writefudge`), Amber rst7 input, and the R-factor columns of `_score.txt`; none of them enters wE.
 
 ### Python API, return schema, and runtime behaviour
@@ -105,25 +109,35 @@ under `phenix.python`, **~6.7 s warm / ~8.0 s cold on 1 CPU**, vs 24 s on 5 CPUs
   banner in either `mmtbx` or `cli` mode). `outprefix=P`: all three, as `P_fullgeo.txt`, `P_clashes.txt`, `P_cbetadev.log`.
 - Python: the same keywords on `score_model`, `ModelScorer.score_sites`, and `score_files`, or
   `write_counterfit_files(geo, coot, cbdev, overridefile, fullgeo=, clashes=, cbdevlog=, outprefix=)` on its own.
+- `clashsplit=0|1` (`mmtbx` backend): when `1`, runs `clashscore` (`reduce` + `probe`) once per altloc letter on that letter's
+  atoms plus blank-altloc atoms and merges the clashes (deduplicating blank–blank pairs by worst overlap), avoiding `reduce`
+  H-placement fallbacks on 3+ alternates.
+- `idealeff=FILE` (`mmtbx` backend, requires `cdl=False`): applies `geometry_restraints.edits` from a Phenix `.eff` file (e.g.
+  AIMNet2 targets) before scoring. `drop=CATS`: comma-separated list of categories (`BOND`, `ANGLE`, ..., `CLASH`) omitted from
+  `wE` while still writing the counter-fit output files.
 - Factory call equivalent to `molprobify_runme.com MODEL.pdb keepgeo=1 cdl=True cdl_interp=0 overridefile=overrides.txt`
-  (runs in-process on 1 CPU in ~6.7–8.0 s, or pass `cdl_interp=1` when interpolating CDL bins):
+  (runs in-process on 1 CPU in ~6.7–8.0 s, or pass `cdl_interp=1 clashsplit=1` for `ground_factory`):
   `phenix.python wE_v2.py MODEL.pdb cdl=True overridefile=overrides.txt outprefix=MODEL`.
 
-### Stabilization options (factory / trajectory mode)
+### Presets and stabilization options (`v20=1`, `stable=1`, factory / trajectory mode)
 
-In default `wE_v2`, the largest of `N` noise deviates lands where `Pnn(z, N) ≈ 0.5` (the steepest slope of the outlier weight,
-`NUMBERS.md` `[N:v2-stability]`), producing ~9× larger seed scatter (`sd ≈ 0.59–0.70`) and 3-decimal PDB round-off jitter
-(`sd ≈ 0.55`, span `1.81`) than v1, while unweighted conformer sums inflate `wE` linearly with altloc count `K`, Probe's
-`-0.400 Å` boundary jumps `0 → 2.93`, and mild nonbond bumps (`LJ < 3`) get `Pnn ≈ 0`. Six opt-in keywords address each source
-while keeping all defaults identical to `molprobify_v2.com`:
+In Oct–Nov 2026 `v2.0` (`v20=1`: `pnn=exact, occw=0, nbN=occ`), the largest of `N` pure-noise deviates landed right where
+`Pnn(z, N) ≈ 0.5` (the steepest slope of `Pnn`, `NUMBERS.md` `[N:v2-stability]`), producing ~9× larger seed scatter
+(`sd ≈ 0.59–0.70`) and 3-decimal PDB round-off jitter (`sd ≈ 0.55`, span `1.81`) than v1 while unweighted conformer sums
+inflated `wE` with altloc count `K`. Since 6 Dec 2026 (Patches 12–14), **default `wE_v2`** enables `occw=1`, `nbN=bonds`
+(`nbratio=3.5`), and polynomial-free `pnn=blend` (`p0=0.0027`), making `K`-conformer splits strictly score-invariant out of the
+box and cutting `1aho` seed scatter ~5× (`sd ≈ 0.11–0.17`) without fitted polynomial constants. Additional presets and opt-in
+keywords control legacy parity and smooth trajectory scoring:
 
+- `v20=0|1` (alias `legacy=0|1`): preset setting `pnn=exact, occw=0, nbN=occ` (and legacy `softPnna` on Probe `CLASH`),
+  reproducing Oct–Nov 2026 `wE_v2` numbers digit-for-digit (`wE0 best` `54.2861`, `wE0 lotswrong` `836.406`).
+- `occw=1|0` (default `1`): weights every category's outlier contributions *outside* `Pnn` (`w · w_out(√E, N_eff) · soft(E)`
+  with `N_eff = Σ w`, avoiding `nboutw=1`'s partial-occupancy clash hiding) and weights category means by `w = min_atom(occ)`.
+  Splitting a conformer into `K` identical copies of occupancy `1/K` is strictly score-invariant across all 10
+  `mmtbx`/MolProbity categories (`16.224752` across `K ∈ {1, 2, 4, 5, 10}` on `onechain.pdb` conformer A, `239.380601` across
+  `K ∈ {1, 2, 5}` on `1AHO.pdb` at `round=0`).
 - `nscale=1.0` (`float > 0`): multiplies each category's effective `N` inside `Pnn(z, nscale·N)` (leaving `chisq` average degrees
-  of freedom unchanged). At `nscale=10`, noise maxima sit in the flat tail of `Pnn`, cutting `1aho` seed `sd` from `0.59–0.70` to
-  `0.07–0.11` and removing the `Thr57` false-better (`-1.41 → +0.01`).
-- `occw=0|1`: weights every category's outlier contributions *outside* `Pnn` (`w · Pnn(√E, N_eff) · soft(E)` with
-  `N_eff = Σ w`, avoiding `nboutw=1`'s partial-occupancy clash hiding) and weights category means by `w = min_atom(occ)`.
-  Splitting a conformer into `K` identical copies of occupancy `1/K` is then strictly score-invariant across all 10
-  `mmtbx`/MolProbity categories (`41.345952` for every `K ∈ {1, 2, 4, 5, 10}`, vs `41.35 → 27.16` at `occw=0`).
+  of freedom unchanged). At `nscale=10` (used in `stable=1`), noise maxima sit in the flat tail of `Pnn`.
 - `clashmode=probe|smooth|none`: `probe` (default) uses v1/v2's `1 + n·worst` formula; `smooth` subtracts Probe's `-0.400 Å`
   threshold energy `lj(2.6, 3)` (`C^0`-continuous onset `0.000000` across `-0.400 Å` instead of `0 → 2.9308`) and scores each
   clash individually with `Pnn(z, nscale·N_nb)` (suppressing `[N:balanced-ens]`'s spurious `N = 6..12` Probe/Reduce switching);
@@ -135,42 +149,43 @@ while keeping all defaults identical to `molprobify_v2.com`:
   each conformer's own `.geo`/`mmtbx` `CA–CB` bond and `N–CA–C`, `C–CA–CB`, `N–CA–CB` angle ideals (works in `mmtbx`, `cli`, and
   stdlib `score_files`, and writes CDL `_cbetadev.log` when `cbdevlog=`/`outprefix=` is set). Note: keep `cbmode=lovell` when
   comparing unrefined over-parameterized ensembles such as 10-conformer `cacbtb.pdb`, whose CDL residuals are artificially small.
-- `stable=0|1`: convenience preset setting `round=0, cdl_interp=1, nscale=10, clashmode=smooth, occw=1, nbphysw=0.1` (any
-  explicit `key=value` overrides individual preset keys). `stable=1` places `wE` on its own scale (`wE0 best` `10.96` vs default
-  v2 `54.29`); never mix `stable=1` and default v2 numbers.
+- `stable=0|1`: convenience preset setting `round=0, cdl_interp=1, nscale=10, clashmode=smooth, occw=1, nbphysw=0.1, pnn=exact,
+  nbN=occ` (any explicit `key=value` overrides individual preset keys). Each mode defines its own scale (`wE0 best`: default
+  `12.35`, `stable=1` `10.96`, `v20=1` `54.29`); never mix numbers across modes.
 
-| metric / model test (`1aho`, 364 models of `[N:v2-stability]`) | default `wE_v2` | `stable=1` |
-|---|---|---|
-| `best_wE0` (9 seeds, mean ± sd) | 53.22 ± 0.592 | **10.85 ± 0.067** (8.8× lower sd) |
-| `bestH1` (16 seeds, mean ± sd) | 53.01 ± 0.701 | **10.88 ± 0.105** (6.7× lower sd) |
-| Sub-mÅ `0.001 Å` PDB round-off jitter (12 draws, sd / span) | 0.5501 / 1.8065 | **0.0721 / 0.2757** (7.6× lower sd) |
-| 21 `wE0_dist` rows with mean below `best` (`[N:v2-stability]`) | 3 (`cac_otw39`, `cac_best`, `cac_otw1`) | **none (`0 / 20`)** |
-| 16 relabel / model arms with negative mean diff vs control | 4 (`Thr57 −5.1`, `cac_best −6.8`, `s14 −1.8`, `s15 −1.1`) | **none (`0 / 16` negative)** |
-| `Thr57` / `Ser40 OG` / `Gly4 O` / `Cys48` / `Ala45 O` (`t`) | −5.1 / +1.1 / +0.2 / +1.1 / −0.1 | **+0.2 / +0.1 / +0.9 / +0.7 / +1.3** (ties) |
-| `Cys46` plane / `s14_rw` / `s15_rw` / `blk_rw` / `b14_rw` (`t`) | +1.7 / −1.8 / −1.1 / +1.7 / +2.7 | **+3.1 / +8.6 / +4.3 / +5.3 / +10.7** |
-| `RoPE` / `Accepted2` / `island` / `terwilliger6` (`t`) | +4.7 / +6.3 / +9.1 / +19.4 | **+5.4 / +10.9 / +10.2 / +24.3** |
-| `cf9` (`best` / `rope` / `cacbtb` / `fused` / `otw39` / `lotswrong`) | 54.29 / 54.78 / 61.58 / 110.96 / 219.60 / 836.41 | **10.96 / 11.22 / 13.23 / 27.98 / 72.48 / 290.45** |
-| `b5k1B` ensembles `N = 1 → 10 → 20` (`[N:balanced-ens]`) | 226.2 → 1441.2 (`cl=25`) → 2848.5 (`cl=0`) | **88.74 → 149.77 → 176.85** (`clashmode=none`: `144.14` at `N=10`) |
+| metric / model test (`1aho`, 364 models of `[N:v2-stability]`) | `v20=1` (Oct–Nov 2026) | default (`pnn=blend`, `occw=1`, `nbN=bonds`) | `stable=1` |
+|---|---|---|---|
+| `best_wE0` (9 seeds, mean ± sd) | 53.22 ± 0.592 | **~12.2 ± 0.11** (`blend_poly`: `13.26 ± 0.115`) | **10.85 ± 0.067** |
+| `bestH1` (16 seeds, mean ± sd) | 53.01 ± 0.701 | `sd ≈ 0.16` (`blend_poly`: `0.167`) | **10.88 ± 0.105** |
+| 16 relabel / model arms with `t < -2` vs control | 2 (`Thr57 −5.1`, `cac_best −6.8`) | **none (`0 / 16`)** | **none (`0 / 16`)** |
+| `K`-conformer split invariance (`K = 1..10`, `round=0`) | fails (`41.35 → 27.16`) | **exact to `< 10^-9`** | **exact to `< 10^-9`** |
+| `cf9` (`best` / `rope` / `cacbtb` / `fused` / `otw39` / `lotswrong`) | 54.29 / 54.78 / 61.58 / 110.96 / 219.60 / 836.41 | **12.35 / 12.45 / 14.11 / 34.95 / 83.23 / 377.58** | **10.96 / 11.22 / 13.23 / 27.98 / 72.48 / 290.45** |
 
 ## The formula
 
 Every term is an energy on the scale of a squared Gaussian deviate, E = z². Two weights turn energies into wE:
 
-- **Outlier weight** (probability not noise): Pnn(z, N) = erf(|z|/√2)^N, the probability that a deviate this large is not the
-  largest of N noise draws. It is ≈ 0 for an ordinary item and → 1 for a real outlier.
+- **Outlier weight** (default `pnn=blend`, `p0=0.0027`, polynomial-free):
+  `w_blend(z, N, p0) = Pnn(z, N_g) · Φ(|z| − z_50(N_g))`, where `Pnn(z, N) = erf(|z|/√2)^N`,
+  `N_g = max(N, ln(2)/(−ln(1 − p0)))` (`256.37` at singleton two-sided `p0 = 0.0027`; `p0 = 1` disables the singleton floor),
+  `z_50(N_g) = √2·inverf(0.5^(1/N_g))`, and `Φ(x) = 0.5·erfc(−x/√2)`. Pass `pnn=exact` (`v20=1`) for pure `Pnn(z, N)`, or
+  legacy `pnn=soft` / `pnn=blend_poly` (`soft3`) for v1's polynomial `softPnna`. Every item is weighted outside `Pnn` by
+  conformer occupancy `w = min_atom(occ)` (`occw=1` default; `occw=0` unweighted).
 - **Average weight** (chi-square): chisq(x, k) = P(χ²_k < x) = igamma(k/2, x/2) for k < 3200, else erf(√x − √k)/2 + 0.5.
   For a category with mean energy m over n items, x = n·m: ≈ 0 when m ≈ 1 or less, → 1 when the whole category is too wide.
 - **Softening:** soft(E) = E for E ≤ 10, else 10 + ln(E/10). Applied to every outlier and every average.
 
 ```
-wE = Σ_categories Σ_items(E_i > 0)  Pnn(√min(E_i,400), N_c) · soft(E_i)        (outliers: v2 revision 1)
-   + Σ_averages  chisq(n·clip(m,0,400), n) · soft(max(m,0))                   (as v1)
-   + clash term                                                              (as v1)
-   [+ NB_PHYS if nbmode = physical or both]
+wE = Σ_categories Σ_items(E_i > 0)  w_i · w_blend(√min(E_i,400), N_c, p0) · soft(E_i)   (outliers)
+   + Σ_averages  chisq(n·clip(m,0,400), n) · soft(max(m,0))                              (as v1; occ-weighted m, n)
+   + clash term                                                                          (worst×count, Φ weight)
+   [+ NB_PHYS if nbmode = physical or both; + nbphysw · nb_occ_phys if nbphysw > 0]
 ```
 
-N_c is the number of items in the category (zeros included). v1 applied Pnn to the single worst item of each category; v2 applies
-it to every item, so each real outlier pays and a category of pure noise pays about what v1's worst term did.
+Here `w_i = min_atom(occ)` (`occw=1` default; `w_i = 1` when `occw=0`) and `N_c = Σ_i w_i` over all items in the category, zeros
+included (for `NONBOND` at default `nbN=bonds`, `N_c = nbratio · Σ w(BOND_all)`). v1 applied `softPnna` to the single worst item
+of each category; v2 aggregates every item so each real outlier pays while the singleton floor (`p0 = 0.0027`, `N_g ≥ 256.37`)
+and Gaussian shoulder `Φ(|z| − z_50(N_g))` prevent normal `< 3σ` thermal scatter from piling up.
 
 ### Categories and their energies
 
@@ -191,30 +206,36 @@ it to every item, so each real outlier pays and a category of pure noise pays ab
 `phenix.geometry_minimization model.pdb macro_cycles=0 stop_for_unknowns=false allow_polymer_cross_special_position=True
 const_shrink_donor_acceptor=0.6`.
 
-### Non-bonds (v2 revision 3; default `nbmode=occ`)
+### Non-bonds (default `nbmode=occ`, `nbN=bonds`, `nbratio=3.5`)
 
 - Each .geo non-bonded pair with model distance r and phenix vdW distance r0 gets
   LJ = lj0(r, r0) − lj0(6, r0), lj0(r, r0) = 4[(s/r)^12 − (s/r)^6], s = r0·2^(−1/6).
   This puts the LJ minimum (−1) at r0 and the zero crossing at 0.89·r0. Repulsive contacts are those with LJ > 0.
 - H–H contacts between two ARG residues are dropped (`ignore=ARGH`).
-- **Outlier items:** every repulsive contact's LJ (unweighted), padded with zeros to N = round(total atom occupancy of the
-  model, waters and H included). N no longer counts repulsive contacts, which was v1's NONBOND-n flaw (an extra bump lowered wE).
+- **Outlier items:** every repulsive contact's LJ, weighted outside `Pnn` by `w = min(occ_a, occ_b)` (`occw=1` default),
+  evaluated against fixed `N = nbratio · Σ w(BOND_all)` (`nbN=bonds`, default `nbratio=3.5` first-shell `< 1.2·r0` contacts per
+  covalent bond across all filtered `.geo` bonds including `X–H`; conformer-split, water-count, and H-presence/united-atom
+  invariant, even when repulsive contacts outnumber `N`; Patch 12–13). `N` never counts repulsive contacts, which was v1's
+  NONBOND-n flaw (an extra bump lowered wE).
 - **Average term:** m = Σ w·LJ⁺ / N, w = min(occ_a, occ_b), with the usual chi-square weight (≈ 0 for every model tested:
   m ≈ 0.01–0.06).
 - **NB_PHYS** = Σ soft(LJ⁺) over all contacts is printed, but enters wE only with `nbmode=physical` or `both`.
-- Other modes: `bonds` (N = number of non-H bonds; average = Σ LJ⁺ / N_bonds); `stat` (every contact an item, N = all
+- Other modes: `nbN=occ` (`v20=1`; `N = round(total atom occupancy of the model, waters and H included)`);
+  `nbmode=bonds` (N = number of non-H bonds; average = Σ LJ⁺ / N_bonds); `stat` (every contact an item, N = all
   contacts, E = invnorm(P0·e^(−k·LJ)/2)² for LJ > 0 with P0 = 1.045e-3, k = 0.667); `nbN=vdw120|vdw100` (N = occupancy-
   weighted number of contacts within 1.2 / 1.0 × r0); `nboutw=1` (outlier items w·LJ).
 
-### Averages and the clash term (unchanged from v1)
+### Averages and the clash term
 
-- Averages: BOND, ANGLE, TORSION, CHIR, PLANE, OMEGA, RAMA, ROTA, CBDEV (mean of the same item energies, n = their number),
-  NONBOND (above), CLASH.
+- Averages: BOND, ANGLE, TORSION, CHIR, PLANE, OMEGA, RAMA, ROTA, CBDEV (occupancy-weighted mean of the same item energies when
+  `occw=1`, unweighted mean when `occw=0`), NONBOND (above), CLASH.
 - Clashes: probe clashes from `phenix.molprobity ... output.coot=True` (`molprobity_coot.py`); each with overlap d gets
   E = LJ(3 + d, 3). With n clashes and worst E_w:
-  clash term = softPnna(√min(1 + n·E_w, 400), n) · (soft(1 + n·E_w) + n), and the CLASH average adds
-  chisq(n·clip(m,0,400), n) · (soft(m) + n). softPnna is v1's approximation: 1 − 2^(−(|z|/a(N))^e(z,N)), a = −0.0192266·L² + 0.751694·L
-  + 1.12482, e = 0.736621·L + 0.21805·z + 1, L = log10 N. Clash-free models have no clash term.
+  clash term = Φ(√min(1 + n·E_w, 400) − z_50(n)) · (soft(1 + n·E_w) + n) in polynomial-free default mode (or legacy
+  softPnna(√min(1 + n·E_w, 400), n) · (soft(1 + n·E_w) + n) when `v20=1` or `pnn=soft|blend_poly`), and the CLASH average adds
+  chisq(n·clip(m,0,400), n) · (soft(m) + n). Legacy `softPnna` is v1's polynomial approximation:
+  1 − 2^(−(|z|/a(N))^e(z,N)), a = −0.0192266·L² + 0.751694·L + 1.12482, e = 0.736621·L + 0.21805·z + 1, L = log10 N.
+  Clash-free models have no clash term.
 
 ### Constants and their origin (NUMBERS `[N:wE-v2]`)
 
@@ -231,14 +252,15 @@ formula in your own code without that rounding, expect differences in the last p
 
 ## Behaviour you should know about
 
-- **Near the truth, v2 is mostly terms that correct models pay too.** wE0 best.pdb scores 54.29: RAMA 22.24, CBDEV 15.26
-  (the truth itself scores Cβ 0.68), ROTA 12.41, TORSION 2.35, OMEGA 2.03, NONBOND 0. v1 gives ≈ 18 for the same models, so
-  never compare a v2 number with a v1 number.
-- **Seed scatter near the truth is large: sd 0.36–0.70** for correct models (v1: 0.05–0.11; `stable=1`: 0.07–0.11): 0.36–0.60
-  across best, c-a-c best and RoPE (`[N:wE-v2]`, 27 Oct; best 0.59 over 9 seeds) and 0.70 for best_H1 over 16 seeds
-  (`[N:v2-stability]`, 17 Nov). Almost all of it is the Cβ term: refined correct models'
-  largest Cβ deviations (0.115–0.122 Å) sit on the steep part of the weight curve at σ 0.032 Å. Compare models with several
-  refinement seeds, not one.
+- **Near the truth, v2 is mostly terms that correct models pay too.** Under the default (`pnn=blend`, `p0=0.0027`, `occw=1`,
+  `nbN=bonds`), `wE0 best.pdb` scores **12.35** (`RAMA` 3.93, `ROTA` 3.31, `CBDEV + OMEGA` 3.63, `TORSION` 1.47, `NONBOND` 0),
+  whereas `v20=1` gives **54.29**, `stable=1` gives **10.96**, and Challenge v1 gives **≈ 18** for the same models — never
+  compare numbers across v1, default v2, `v20=1`, and `stable=1`.
+- **Seed scatter near the truth:** under the 6 Dec default (`pnn=blend`, `p0=0.0027`), seed scatter on `best_wE0` is
+  **sd ≈ 0.11** (`best_H1`: `sd ≈ 0.16`), comparable to Challenge v1 (`0.05–0.11`) and `stable=1` (`0.07–0.11`). Under legacy
+  `v20=1` (`pnn=exact, occw=0`), seed scatter is much larger (**sd 0.36–0.70**, `[N:v2-stability]`) because refined correct
+  models' largest Cβ deviations (`0.115–0.122 Å`) sit on the steep wall of unweighted `Pnn(z, N)` at `σ = 0.032 Å`. Even with
+  low scatter, compare nearby basins across several refinement seeds rather than one.
 - **The LJ distance is v1's:** the well minimum sits at phenix's r0 (the onset of phenix's repulsion), so the zero crossing is
   0.3–0.4 Å short and overlaps up to ≈ 0.3 Å score as attractive (`[N:ser40-ljfix]`). With the minimum moved to 1.12·r0
   (σ = r0), the geometry-fixed Glu32 C···HG2 pair (2.36 Å vs r0 2.92) scores LJ 36 in every model and saturates NONBOND; such
@@ -255,25 +277,27 @@ formula in your own code without that rounding, expect differences in the last p
 
 ## Validation
 
-15 Nov 2026, octamus1 (phenix 2.1rc2-6037 on PATH, gnuplot 4.6, phenix.python 3.9; SLURM 624678). Each model was scored by
-`molprobify_v2.com ... debug` (which keeps its .geo and `molprobity_coot.py`), by `wE_v2.py` on those same files, and by
-`wE_v2.py` end to end (its own phenix runs):
+**6 Dec 2026 default (`pnn=blend`, `p0=0.0027`, `occw=1`, `nbN=bonds`, `nbratio=3.5`) vs `v20=1`:** on octamus1 (phenix
+2.1rc2-6037, gnuplot 4.6, phenix.python 3.9; SLURM 33438346 and precomputed `.geo`/MolProbity outputs from SLURM 624678),
+`molprobify_v2.com`, `wE_v2.py` on the same files (`score_files`), and `wE_v2.py` end-to-end (`score_model` in-process `mmtbx`)
+agree to every printed digit across both clash-free (`wE0 best`: `12.3480` default / `13.4630` `pnn=blend_poly` / `54.2861`
+`v20=1`) and clashing (`wE0 lotswrong`: `377.581` default / `836.406` `v20=1`) models:
 
-| model | tcsh | wE_v2.py, same files | wE_v2.py, end to end |
-|---|---|---|---|
-| wE0 best | 54.2861 | 54.2861 | 54.2861 |
-| best_H1 seed 2001 | 51.4465 | 51.4465 | 51.4465 |
-| wE0 rope | 54.776 | 54.776 | 54.776 |
-| cacbtb.pdb (as provided) | 61.5809 | 61.5809 | 61.5809 |
-| wE0 fused | 110.959 | 110.959 | 110.959 |
-| otw39 as distributed | 219.603 | 219.603 | 219.603 |
-| wE0 qfit_best (clashes) | 300.745 | 300.745 | 300.745 |
-| wE0 af2_combo24 (clashes) | 599.508 | 599.508 | 599.508 |
-| wE0 lotswrong (clashes) | 836.406 | 836.406 | 836.406 |
+| model | default `wE_v2` (6 Dec) | `v20=1` (`tcsh` = `score_files` = `mmtbx`, SLURM 624678) |
+|---|---:|---:|
+| wE0 best | **12.348** (`tcsh` = `files` = `mmtbx`) | 54.2861 |
+| best_H1 seed 2001 | **11.8062** | 51.4465 |
+| wE0 rope | **12.4523** | 54.776 |
+| cacbtb.pdb (as provided) | **14.106** | 61.5809 |
+| wE0 fused | **34.9453** | 110.959 |
+| otw39 as distributed | **83.2264** | 219.603 |
+| wE0 qfit_best (clashes) | **127.874** | 300.745 |
+| wE0 af2_combo24 (clashes) | **290.876** | 599.508 |
+| wE0 lotswrong (clashes) | **377.581** (`tcsh` = `files` = `mmtbx`) | 836.406 |
 
-Every option, on lotswrong (tcsh = wE_v2.py on the same files): default 836.406; `nbmode=bonds` 836.266; `nbmode=stat` 879.298;
-`nbmode=physical` 916.068; `nbmode=both` 1001.92; `nbN=vdw120` 831.663; `nboutw=1` 825.152; `pnn=soft` 1178.44; `cbdof=2`
-890.951.
+Legacy `v20=1` single-option checks on `wE0 lotswrong` (SLURM 624678, `tcsh` = `wE_v2.py` on the same files): `v20=1` 836.406;
+`v20=1 nbmode=bonds` 836.266; `v20=1 nbmode=stat` 879.298; `v20=1 nbmode=physical` 916.068; `v20=1 nbmode=both` 1001.92;
+`v20=1 nbN=vdw120` 831.663; `v20=1 nboutw=1` 825.152; `v20=1 pnn=soft` 1178.44; `v20=1 cbdof=2` 890.951.
 
 In all 17 runs, the item list (`items=`, the analogue of the tcsh `<prefix>_v2items.txt`) matched the tcsh list across all six
 columns (`weighted_val`, `category`, within-category rank `k`, `N`, `Pnn`, `energy` to 6 digits; in `pnn=soft`, 12 bottom-of-list
@@ -291,9 +315,9 @@ prints an error instead of a value); its value would be 0 anyway, so wE is unaff
 
 ## Files
 
-- `wE_v2.py`: the scorer (this directory; initial unpatched copy in `history/erudition_wE_v2/wE_v2.py`, md5 `43cc9b65`).
-- `README.md`: index of this directory; `studies/`: scripts and small results of the tests behind these notes (24 Nov).
-- `../erudition/molprobify_v2.com`: copy of the tcsh source of truth (md5 `e247bc5f`; `fe6e46ab` / `c461987c` before 24 Nov).
+- `wE_v2.py`: the scorer (this directory, md5 `64552af0`; initial unpatched copy in `history/erudition_wE_v2/wE_v2.py`, md5 `43cc9b65`).
+- `README.md`: index of this directory; `studies/`: scripts and small results of the tests behind these notes (24 Nov – 6 Dec).
+- `../erudition/molprobify_v2.com` (`../molprobify_v2.csh`): copy of the tcsh source of truth (md5 `f0e8da1d`; `9ac4d200` / `7f4b6fdf` / `ae036bcb` / `e247bc5f` / `fe6e46ab` / `c461987c` before).
 - Tests on octamus1:
   - `/scratch/jamesh/erudition_wEv2py_2026-11-15/` (initial 17-run validation, SLURM 624678).
   - `/scratch/jamesh/agy_wEv2_check_2026-11-15/` (`7KR0` Phenix 2.2-6143, Amber `XP`, `/dev/shm`, `round=0`, `cdl=False`, and
@@ -307,8 +331,13 @@ prints an error instead of a value); its value would be 0 anyway, so wE is unaff
     round-off jitter; SLURM 634794, 635015, 636319, 636681).
   - `/scratch/jamesh/wEv2_git_2026-11-24/` (blank-chain / 4-digit resnum `RAMA_LINE` + `RAMA_OVERRIDE_MODULO = 9999` Mac1
     parity check; SLURM 31115245).
+  - `/scratch/jamesh/wEv2_nbratio_2026-12-05/`, `/scratch/jamesh/wEv2_nbratio_2026-12-06/`, and
+    `/scratch/jamesh/wEv2_defaults_2026-12-06/` (empirical nonbond-to-bond ratios across 8 crystal folds, `nbN=bonds` +
+    `nbratio=3.5` + `NONBOND` `Nthings` overflow fix parity, default `occw=1` + `nbN=bonds` + polynomial-free `pnn=blend`
+    (`p0=0.0027`) parity, `K`-split conformer invariance, 364-model benchmarks, and `counter-fit` staging; SLURM 33400550,
+    33400851, 33401095, 33415304, 33415646, 33428026, 33438346).
 
-## Patch notes (15–24 Nov 2026)
+## Patch notes (15 Nov – 6 Dec 2026)
 
 Changes applied to `wE_v2/` over the initial port (`43cc9b65`):
 1. **Linux `/dev/shm/$USER` default temp dir (`_mkdtemp`):** avoids writing `.geo` and Phenix logs to node-local `/tmp` on
@@ -381,3 +410,38 @@ Changes applied to `wE_v2/` over the initial port (`43cc9b65`):
     counter-fit's Mac1 fix (`RAMA_OVERRIDE_MODULO = 9999` instead of `64`, matching `$modulo` in `molprobify_v2.com` md5
     `e247bc5f` and `wE_v2.py` md5 `fdf62d77`; `1aho` `wE0_best` `54.2861`, `fmodelme.pdb` `39.5085`, and two-chain Mac1 +
     `His45`/`His86` overrides `70.9299` matched across tcsh and Python).
+12. **Occupancy-weighted bond-ratio `nbN=bonds` (`nbratio=3.5`) and `NONBOND` `Nthings` overflow fix (6 Dec; SLURM 33400550, 33400851, 33401095, 33415304, 33415646):**
+    - Across 8 distinct protein crystal folds (`51–432` aa, `1–10` conformers), occupancy-weighted first-shell vdW contacts
+      (`< 1.2·r0`) per covalent bond (`B_all`, all filtered `.geo` bonds including `X–H`) stay near **`3.5`** whether riding H
+      are present without waters (`3.29 ± 0.23`), with crystal waters (`3.71 ± 0.28`), or stripped so `mmtbx` uses united-atom
+      radii (`3.72 ± 0.17`), while O-only waters add `0` bonds.
+    - Added `nbN=bonds` and `nbratio=3.5` (`float > 0`, setting `N = nbratio · Σ min(occ_a, occ_b)` over all `BOND` in `filt`)
+      and fixed the `occw=0` / `nbmode=bonds` zero-padding overflow where `len(pos) > N` allowed `NONBOND` `N` to grow past its
+      target (`(posw, Nint)` in `wE_v2.py` md5 `dde4ed27`, `nb_fixedN` in `molprobify_v2.com` md5 `ae036bcb`).
+    - Verified `0 / 364` default mismatches on `[N:v2-stability]`, `9 / 9` exact printed-digit matches across `molprobify_v2.com`,
+      `score_files`, and in-process `mmtbx` (`best` `54.2861`, `fused` `110.9590`, `lotswrong` `836.4060` vs `831.6420` at
+      `nbN=bonds`, and compressed `crush_q3` with `25,842` repulsive contacts keeping `NB_N` pinned at `1016` / `3397` / `1055`),
+      and exact 6-decimal `K`-split conformer invariance (`16.224752` across `K ∈ {1, 2, 4, 5, 10}` at `occw=1 nbN=bonds round=0`).
+13. **New defaults (`occw=1`, `nbN=bonds` with `nbratio=3.5`, `pnn=blend` with configurable singleton `p0=0.0027`) and `v20=1` preset (6 Dec; JH "make those the new default", "desired singleton p-value"; SLURM 33428026):**
+    - Promoted `occw=1`, `nbN='bonds'` (`nbratio=3.5`), and `pnn='blend'` (`Pnn(z, N_g)·softPnna(z, N_g)` with
+      `N_g = max(N, ln(2)/(−ln(1 − p0)))`, configurable via singleton two-sided tail probability `p0=0.0027`, alias `pnn_p0=`;
+      `p0=1` disables the singleton floor; `pnn=soft3` accepted as an alias for `pnn=blend`) to the defaults of both
+      `wE_v2.py` (md5 `45fc67de`) and `molprobify_v2.com` (md5 `7f4b6fdf`).
+    - Added `v20=1` (`legacy=1`) preset restoring the Oct–Nov 2026 v2.0 defaults (`pnn=exact, occw=0, nbN=occ`, reproducing
+      `54.2861` on `wE0 best`), and pinned `pnn='exact', nbN='occ'` inside `STABLE_PRESET` (`stable=1`) so existing `stable=1`
+      benchmarks (`10.96` on `wE0 best`, `290.45` on `wE0 lotswrong`) stay unchanged unless overridden.
+    - Across all 364 refined models of `[N:v2-stability]` (`SLURM 33428026`), the new default cuts `best_wE0` seed scatter by
+      **5.1×** (`13.26 ± 0.115` vs `53.22 ± 0.592`; `bestH1` `sd = 0.167` vs `0.701`), gives **`0 / 16`** relabel arms with
+      `t < -2` (`Thr57` `-0.3t`, `cac_best` `+0.1t`, `s14_rw` `0.0t`), retains near-truth separation (`Ser40` `+1.7t`, `RoPE`
+      `+4.1t`, `Accepted2` `+7.0t`, `terwilliger6` `+11.0t`), and satisfies exact 6-decimal `K`-split conformer invariance out
+      of the box (`260.891109` for `K ∈ {1, 2, 5}` on `1AHO.pdb` at `round=0`).
+14. **Polynomial-free `pnn=blend` (`Pnn · Φ(|z| − z_50)`) and unified `counter-fit` merge (`clashsplit`, `idealeff`, `drop`) (6 Dec; JH "keep softPnna as a non-default legacy option"; SLURM 33438346):**
+    - Replaced `softPnna`'s 6-constant `log10(N)` polynomial inside default `pnn=blend` (and the default Probe `CLASH` weight)
+      with exact `Φ(|z| − z_50(N_g)) = 0.5·erfc((z_50(N_g) − |z|)/√2)` where `z_50(N_g) = √2·inverf(0.5^(1/N_g))`, keeping
+      `softPnna` available as non-default legacy options `pnn=soft`, `pnn=blend_poly` (`soft3`), and `v20=1` (`legacy=1`) in both
+      `wE_v2.py` (md5 `64552af0`; `53108602` before docstring update) and `molprobify_v2.com` (md5 `f0e8da1d`; `9ac4d200` before
+      comment update).
+    - Merged `counter-fit`'s 27 Nov factory options (`clashsplit=0|1`, `idealeff=FILE`, `drop=CATS` from `2656f144`) so
+      `wE_v2/wE_v2.py` and `counter-fit/wE_v2.py` share one identical file (`md5 64552af0`), verified `5 / 5` printed-digit
+      parity on `octamus1` (`wE0 best` `12.3480` / `13.4630` / `54.2861`, `wE0 lotswrong` `377.5810` / `836.4060`), and staged
+      `/netapp/home/jamesh/projects/counterfeit/code_wEv2_dec06/`.
