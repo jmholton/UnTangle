@@ -155,9 +155,10 @@ keywords control legacy parity and smooth trajectory scoring:
 
 | metric / model test (`1aho`, 364 models of `[N:v2-stability]`) | `v20=1` (Oct–Nov 2026) | default (`pnn=blend`, `occw=1`, `nbN=bonds`) | `stable=1` |
 |---|---|---|---|
-| `best_wE0` (9 seeds, mean ± sd) | 53.22 ± 0.592 | **~12.2 ± 0.11** (`blend_poly`: `13.26 ± 0.115`) | **10.85 ± 0.067** |
-| `bestH1` (16 seeds, mean ± sd) | 53.01 ± 0.701 | `sd ≈ 0.16` (`blend_poly`: `0.167`) | **10.88 ± 0.105** |
+| `best_wE0` (9 seeds, mean ± sd) | 53.22 ± 0.592 | **12.17 ± 0.101** (`blend_poly`: `13.26 ± 0.115`) | **10.85 ± 0.067** |
+| `bestH1` (16 seeds, mean ± sd) | 53.01 ± 0.701 | **12.17 ± 0.147** (`blend_poly`: `± 0.167`) | **10.88 ± 0.105** |
 | 16 relabel / model arms with `t < -2` vs control | 2 (`Thr57 −5.1`, `cac_best −6.8`) | **none (`0 / 16`)** | **none (`0 / 16`)** |
+| 20 `wE0_dist` rows with 9-seed mean below `best` | 3 (`cac_otw39`, `cac_best`, `cac_otw1`) | 2 ties (`cac_otw39 −0.06`, `cac_best −0.02`; best sd 0.10) | **none** |
 | `K`-conformer split invariance (`K = 1..10`, `round=0`) | fails (`41.35 → 27.16`) | **exact to `< 10^-9`** | **exact to `< 10^-9`** |
 | `cf9` (`best` / `rope` / `cacbtb` / `fused` / `otw39` / `lotswrong`) | 54.29 / 54.78 / 61.58 / 110.96 / 219.60 / 836.41 | **12.35 / 12.45 / 14.11 / 34.95 / 83.23 / 377.58** | **10.96 / 11.22 / 13.23 / 27.98 / 72.48 / 290.45** |
 
@@ -257,7 +258,9 @@ formula in your own code without that rounding, expect differences in the last p
   whereas `v20=1` gives **54.29**, `stable=1` gives **10.96**, and Challenge v1 gives **≈ 18** for the same models — never
   compare numbers across v1, default v2, `v20=1`, and `stable=1`.
 - **Seed scatter near the truth:** under the 6 Dec default (`pnn=blend`, `p0=0.0027`), seed scatter on `best_wE0` is
-  **sd ≈ 0.11** (`best_H1`: `sd ≈ 0.16`), comparable to Challenge v1 (`0.05–0.11`) and `stable=1` (`0.07–0.11`). Under legacy
+  **sd 0.101** (`best_H1`: `sd 0.147`; SLURM 33440464, `NUMBERS.md` `[N:v2-default-dec06]`), comparable to Challenge v1
+  (`0.05–0.11`) and `stable=1` (`0.07–0.11`). On 1aho the singleton floor does most of this: with `p0=1` the sd is 0.21–0.27.
+  The near-truth ranking also depends on `cbsigma`: of 0.026–0.040 Å it held only at 0.032 (`[N:v2-default-dec06]`). Under legacy
   `v20=1` (`pnn=exact, occw=0`), seed scatter is much larger (**sd 0.36–0.70**, `[N:v2-stability]`) because refined correct
   models' largest Cβ deviations (`0.115–0.122 Å`) sit on the steep wall of unweighted `Pnn(z, N)` at `σ = 0.032 Å`. Even with
   low scatter, compare nearby basins across several refinement seeds rather than one.
