@@ -54,7 +54,7 @@
 #     N_g = max(N_c, ln(2)/(-ln(1 - p0))) (default singleton two-sided p0 = 0.0027 => N_floor = 256.37; p0 = 1 disables),
 #     and w_blend(z, N_c, p0) = Pnn(z, N_g) * Phi(|z| - z_50(N_g)) (polynomial-free default pnn=blend).
 #     Legacy outlier weights: pnn=exact (pure Pnn), pnn=soft (v1 polynomial softPnna), pnn=blend_poly (alias soft3:
-#     Pnn * softPnna), and preset v20=1 (alias legacy=1: pnn=exact, occw=0, nbN=occ, restoring Oct–Nov 2026 v2.0).
+#     Pnn * softPnna), and preset v20=1 (alias legacy=1: pnn=exact, occw=0, nbN=occ, ridingh=1, restoring Oct–Nov 2026 v2.0).
 #     Categories: bond, angle, torsion, chiral, plane, omega, rama (all chains), rota, CBdev, nonbond.
 #  2. C-beta deviations are scored as the 3D distances they are: x = dev/cbsigma is a chi deviate with cbdof degrees of
 #     freedom (3: Maxwell; 2: Rayleigh), converted to the Gaussian deviate with the same tail probability,
@@ -70,6 +70,9 @@
 #     relationship p = erfc(z/sqrt(2)), energy = z^2 = 2*inverf(1-p)^2 (v1 used inverf(1-p)^2 = z^2/2), across all chains.
 #  5. Probe CLASH term: worst clash x count, weighted by polynomial-free Phi(sqrt(min(1 + n*E_w, 400)) - z_50(n)) in default
 #     mode (or legacy softPnna when v20=1 or pnn=soft|blend_poly); deliberately retained alongside nonbond LJ.
+#  6. H (9 Dec 2026): the model's own H are scored (ridingh=0, default).  ridingh=1 re-places every H at its riding
+#     position first (phenix.geometry_minimization's default minimization.riding_h=True, the behaviour before 9 Dec),
+#     which uses the restraint ideals, so edited ideals also move the H.
 #  Extra output: ${outprefix}_v2terms.txt (per-category breakdown), ${outprefix}_v2items.txt (every weighted item).
 #  ---------------------------------------------------------------------------------------------------------------------
 
@@ -127,6 +130,8 @@ set nbratio = 3.5
 set nboutw = 0
 set nbP0 = 1.045e-3
 set nbk = 0.667
+# v2 (9 Dec 2026): ridingh = 0 (default) scores the model's own H; 1 re-places every H at its riding position first
+set ridingh = 0
 
 # flag to debug things
 set debug = 0
@@ -136,6 +141,7 @@ foreach arg ( $* )
         set pnn = exact
         set occw = 0
         set nbN = occ
+        set ridingh = 1
         set v20 = 1
     endif
 end
@@ -346,7 +352,10 @@ phenix.molprobity flip_symmetric_amino_acids=True $ciffiles \
 cp ${tmpdir}/molprobity_coot.py ${t}molprobity_coot.py
 
 echo "geometry"
+set riding_h = False
+if( "$ridingh" == "1" || "$ridingh" == "true" || "$ridingh" == "True" ) set riding_h = True
 phenix.geometry_minimization $pdbfile $ciffiles macro_cycles=0 \
+  riding_h=$riding_h \
   stop_for_unknowns=false \
   allow_polymer_cross_special_position=True \
   const_shrink_donor_acceptor=$csda \

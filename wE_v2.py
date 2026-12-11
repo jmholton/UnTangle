@@ -5,11 +5,12 @@ Reproduces claude_numbers/wE_v2/molprobify_v2.com term by term, including the aw
 numbers to 6 significant digits (round=1), so the printed wE matches the tcsh scorer.  Documentation: WE_V2.md next to
 this file.
 
-Defaults (6 Dec 2026):
-    pnn=blend p0=0.0027 occw=1 nbmode=occ nbN=bonds nbratio=3.5 cbsigma=0.032 cbdof=3 cdl=True csda=0.6 round=1
+Defaults (6 Dec 2026; ridingh=0 since 9 Dec):
+    pnn=blend p0=0.0027 occw=1 nbmode=occ nbN=bonds nbratio=3.5 cbsigma=0.032 cbdof=3 cdl=True csda=0.6 round=1 ridingh=0
     - Polynomial-free outlier weight Pnn(z, Ng) * Phi(|z| - z50(Ng)) with Ng = max(N, ln(2)/(-ln(1 - p0))).
     - Conformer occupancy weighting (occw=1) and bond-ratio nonbond count (nbN=bonds, nbratio=3.5) for K-split invariance.
-    - Legacy options: v20=1 (or legacy=1: pnn=exact, occw=0, nbN=occ), pnn=soft (v1 softPnna), pnn=blend_poly (soft3).
+    - The model's own (as-provided) H are scored; ridingh=1 re-places them as riding H first (the behaviour before 9 Dec).
+    - Legacy options: v20=1 (or legacy=1: pnn=exact, occw=0, nbN=occ, ridingh=1), pnn=soft (v1 softPnna), pnn=blend_poly (soft3).
     - Counter-fit options: overridefile=FILE, fullgeo=/clashes=/cbdevlog=/outprefix=, cdl_interp=0|1, clashsplit=0|1,
       idealeff=FILE (cdl=False), drop=CATS.
 
@@ -61,6 +62,9 @@ DEFAULTS = dict(
     csda=0.6,          # const_shrink_donor_acceptor for phenix.geometry_minimization
     cdl=True,          # conformation-dependent library for phenix.geometry_minimization
     cdl_interp=0,      # 1: interpolate CDL ideals between phi/psi bins; 0: phenix default
+    ridingh=0,         # 0 (default since 9 Dec): score the model's own H; 1: re-place every H at its riding position first,
+                       #    as phenix.geometry_minimization's default minimization.riding_h=True does (uses the restraint
+                       #    ideals, so edited ideals move H: studies/aqideals_2026-12-08, ownH_2026-12-09)
     sigomega=4.01398721805631,
     ignore='ARGH',     # comma list of ARGH (H-H nonbonds between ARG), HOHH (anything with a water H), HBON (bonds to H)
     round=1,           # 1: emulate awk/gnuplot/.geo intermediate rounding; 0 (or round_numbers=False): full float64
@@ -82,12 +86,14 @@ STABLE_PRESET = dict(
     nbphysw=0.1,
     pnn='exact',
     nbN='occ',
+    ridingh=1,
 )
 
 V20_PRESET = dict(
     pnn='exact',
     occw=0,
     nbN='occ',
+    ridingh=1,
 )
 
 CATEGORIES = ['BOND', 'ANGLE', 'TORSION', 'CHIR', 'PLANE', 'OMEGA', 'RAMA', 'ROTA', 'CBDEV', 'NONBOND']
@@ -134,6 +140,7 @@ def _normalize_opts(opts):
     o['round'] = int(_as_bool(o['round'], 'round'))
     o['cdl'] = _as_bool(o['cdl'], 'cdl')
     o['cdl_interp'] = int(_as_bool(o['cdl_interp'], 'cdl_interp'))
+    o['ridingh'] = int(_as_bool(o['ridingh'], 'ridingh'))
     o['cbdof'] = int(o['cbdof'])
     o['jobs'] = int(o['jobs'])
     o['cbmode'] = str(o['cbmode']).strip().lower()
@@ -1796,7 +1803,7 @@ def _score_model_mmtbx(pdb, cif_objects=(), o=None, cf=None, log=sys.stderr):
         model.process(pdb_interpretation_params=p, make_restraints=True)
         cl_ph = model.get_hierarchy().deep_copy()
 
-        model.setup_riding_h_manager(idealize=True)
+        model.setup_riding_h_manager(idealize=bool(o['ridingh']))
         grm = model.get_restraints_manager().geometry
         if o['cdl']:
             cdl_proxies = M['cdl_setup'](grm)
@@ -1849,7 +1856,7 @@ class ModelScorer(object):
                 stop_for_unknowns=False, log=null)
             self.model.process(pdb_interpretation_params=p, make_restraints=True)
             self._cl_ph = self.model.get_hierarchy().deep_copy()
-            self.model.setup_riding_h_manager(idealize=True)
+            self.model.setup_riding_h_manager(idealize=bool(self.opts['ridingh']))
             self.grm = self.model.get_restraints_manager().geometry
             self._cdl_proxies = M['cdl_setup'](self.grm) if self.opts['cdl'] else None
             if self._cdl_proxies is not None:
@@ -1872,7 +1879,8 @@ class ModelScorer(object):
                 sites_cart = M['flex'].vec3_double(sites_cart)
             self.model.set_sites_cart(sites_cart)
             cl_ph = self.model.get_hierarchy().deep_copy() if (include_clashes and (o['clashmode'] != 'none' or need_cl_file)) else None
-            self.model.idealize_h_riding()
+            if o['ridingh']:                      # ridingh=0: the caller's H coordinates are scored as given
+                self.model.idealize_h_riding()
             if self._cdl_proxies is not None:
                 with _cdl_interp_context(M, bool(o['cdl_interp'])):
                     M['cdl_mod'].update_restraints(self.model.get_hierarchy(), self.grm, cdl_proxies=self._cdl_proxies,
@@ -1912,7 +1920,7 @@ def _mkdtemp():
             pass
     return tempfile.mkdtemp(prefix='wE_v2_')
 
-def run_phenix(pdb, workdir, cifs=(), csda=0.6, cdl=True, cdl_interp=0, jobs=1, log=sys.stderr):
+def run_phenix(pdb, workdir, cifs=(), csda=0.6, cdl=True, cdl_interp=0, jobs=1, log=sys.stderr, ridingh=0):
     """Run the five phenix programs molprobify_v2.com runs; returns the paths score_files needs."""
     pdb = os.path.abspath(pdb)
     cifs = [os.path.abspath(c) for c in cifs]
@@ -1939,6 +1947,7 @@ def run_phenix(pdb, workdir, cifs=(), csda=0.6, cdl=True, cdl_interp=0, jobs=1, 
     gm_args = [in_pdb] + cifs + [
         'macro_cycles=0', 'stop_for_unknowns=false', 'allow_polymer_cross_special_position=True',
         'const_shrink_donor_acceptor=%s' % csda, 'cdl=%s' % ('True' if cdl else 'False'),
+        'riding_h=%s' % ('True' if ridingh else 'False'),
         'output_file_name_prefix=' + os.path.join(workdir, 'geom'),
     ]
     if cdl_interp:
@@ -2056,7 +2065,7 @@ def score_model(pdb, cifs=(), workdir=None, keep=False, log=sys.stderr, fullgeo=
     tmp = workdir or _mkdtemp()
     os.makedirs(tmp, exist_ok=True)
     try:
-        f = run_phenix(pdb, tmp, cifs, o['csda'], o['cdl'], o['cdl_interp'], o['jobs'], log=log)
+        f = run_phenix(pdb, tmp, cifs, o['csda'], o['cdl'], o['cdl_interp'], o['jobs'], log=log, ridingh=o['ridingh'])
         return score_files(**f, **cf, **o)
     finally:
         if not keep and not workdir:

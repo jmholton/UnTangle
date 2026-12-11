@@ -5,9 +5,9 @@
 formula, so you can also compute wE v2 from your own geometry code without phenix.
 
 - **Source of truth:** octamus1 `/petabyte/home/jamesh/projects/build_challenge/1aho/claude_numbers/wE_v2/molprobify_v2.com`
-  (md5 `f0e8da1d`, 6 Dec 2026 polynomial-free `pnn=blend` + `occw=1` + `nbN=bonds`; `9ac4d200` / `7f4b6fdf` / `ae036bcb` /
-  `e247bc5f` / `fe6e46ab` / `c461987c` before; copy: `erudition/molprobify_v2.com`, `molprobify_v2.csh`). Python scorer:
-  `wE_v2.py` (md5 `64552af0`; `53108602` before docstring update). `molprobify_v2.com` is
+  (md5 `c22fbbe7`, 9 Dec 2026 own H by default; `f0e8da1d` (6 Dec polynomial-free `pnn=blend` + `occw=1` + `nbN=bonds`) /
+  `9ac4d200` / `7f4b6fdf` / `ae036bcb` / `e247bc5f` / `fe6e46ab` / `c461987c` before; copy: `erudition/molprobify_v2.com`,
+  `molprobify_v2.csh`). Python scorer: `wE_v2.py` (md5 `7d1ee1c5`; `64552af0` / `53108602` before). `molprobify_v2.com` is
   a copy of the Challenge scorer `/petabyte/home/jamesh/Develop/molprobify_runme.com` (v1, md5 9397c563 since the 24 Nov chain
   fix; da46cf17 before) with the revisions below.
 - **Evidence and history:** `NUMBERS.md` `[N:wE-v2]` (tests on the Challenge models, calibration of every constant).
@@ -43,7 +43,7 @@ Needs only the Python 3.6+ standard library for `score_files`, `score_items`, an
 Options (defaults are the tcsh defaults): `nbmode=occ|bonds|stat|physical|both`, `nbN=bonds|occ|vdw120|vdw100`,
 `nbratio=3.5`, `nboutw=0|1`, `nbphysw=0.0`, `cbsigma=0.032`, `cbdof=3|2`, `cbmode=lovell|cdl`, `clashmode=probe|smooth|none`,
 `clashsplit=0|1`, `occw=1|0`, `nscale=1.0`, `stable=0|1`, `v20=0|1` (`legacy=0|1`), `pnn=blend|exact|soft|blend_poly`,
-`p0=0.0027` (`pnn_p0=`, `0 < p0 <= 1`), `csda=0.6`, `cdl=True|False`, `cdl_interp=0|1`, `idealeff=FILE`, `drop=CATS`,
+`p0=0.0027` (`pnn_p0=`, `0 < p0 <= 1`), `csda=0.6`, `cdl=True|False`, `cdl_interp=0|1`, `ridingh=0|1`, `idealeff=FILE`, `drop=CATS`,
 `ignore=ARGH[,HOHH,HBON]`,
 `nbP0=1.045e-3`, `nbk=0.667`, `sigomega=4.01398721805631`, `round=1|0` (`round_numbers=True|False`), `backend=auto|mmtbx|cli`,
 `jobs=1..5` (concurrent subprocesses when `backend=cli`). Invalid option names, invalid option values, unknown positional
@@ -150,7 +150,7 @@ keywords control legacy parity and smooth trajectory scoring:
   stdlib `score_files`, and writes CDL `_cbetadev.log` when `cbdevlog=`/`outprefix=` is set). Note: keep `cbmode=lovell` when
   comparing unrefined over-parameterized ensembles such as 10-conformer `cacbtb.pdb`, whose CDL residuals are artificially small.
 - `stable=0|1`: convenience preset setting `round=0, cdl_interp=1, nscale=10, clashmode=smooth, occw=1, nbphysw=0.1, pnn=exact,
-  nbN=occ` (any explicit `key=value` overrides individual preset keys). Each mode defines its own scale (`wE0 best`: default
+  nbN=occ, ridingh=1` (any explicit `key=value` overrides individual preset keys; `v20=1` also sets `ridingh=1`). Each mode defines its own scale (`wE0 best`: default
   `12.35`, `stable=1` `10.96`, `v20=1` `54.29`); never mix numbers across modes.
 
 | metric / model test (`1aho`, 364 models of `[N:v2-stability]`) | `v20=1` (Oct–Nov 2026) | default (`pnn=blend`, `occw=1`, `nbN=bonds`) | `stable=1` |
@@ -271,6 +271,14 @@ formula in your own code without that rounding, expect differences in the last p
 - **Mild extra bumps are invisible in the default mode:** contacts with LJ < 3 get Pnn ≈ 0. Only NB_PHYS (an aggregate) sees
   them. For example, the RoPE layout costs +3.25 ± 0.03 in the physical non-bond sum against best_H1's layout (worse in 32/32
   seeds), but wE v2 only +0.25 ± 0.16, which is not significant (`[N:wE-v2]`).
+- **H are scored as provided (since 9 Dec, `ridingh=0`).** H never enter BOND/ANGLE/TORSION/CHIR or their own PLANE items,
+  but heavy-atom PLANE items are deviations from a plane fitted through the H too, NONBOND includes contacts to H, and
+  `nbN=bonds` counts X–H bonds (CLASH is unaffected: reduce rebuilds every H). Before 9 Dec both scorers re-placed every H
+  at its riding position first (phenix.geometry_minimization's default `minimization.riding_h=True`; `ridingh=1`, and the
+  `v20=1` / `stable=1` presets, keep that). Riding placement uses the restraint ideals, so edited ideals (`idealeff=`) also
+  moved H: AIMNet2 ideals pushed amide H 0.27–0.35 Å out of plane and added +53 / +59 PLANE on 7KR0 / 7R2H (patch note 15).
+  Models whose own H carry nuclear X–H lengths (Amber, AQuaRef: ≈ 1.09 Å vs phenix's X-ray 0.97 / 0.86 Å) put H closer to
+  their neighbours than X-ray-refined models do; that case is not tested.
 - **The phenix version is part of the score.** The geometry energies are phenix's restraint residuals (its library, CDL, and
   vdW distances), so hold one phenix version fixed within a comparison. Both the tcsh scorer and `wE_v2.py` use whatever phenix
   is on PATH (on octamus1 that is 2.1rc2-6037), and both pass `const_shrink_donor_acceptor=0.6`.
@@ -318,9 +326,9 @@ prints an error instead of a value); its value would be 0 anyway, so wE is unaff
 
 ## Files
 
-- `wE_v2.py`: the scorer (this directory, md5 `64552af0`; initial unpatched copy in `history/erudition_wE_v2/wE_v2.py`, md5 `43cc9b65`).
-- `README.md`: index of this directory; `studies/`: scripts and small results of the tests behind these notes (24 Nov – 6 Dec).
-- `../erudition/molprobify_v2.com` (`../molprobify_v2.csh`): copy of the tcsh source of truth (md5 `f0e8da1d`; `9ac4d200` / `7f4b6fdf` / `ae036bcb` / `e247bc5f` / `fe6e46ab` / `c461987c` before).
+- `wE_v2.py`: the scorer (this directory, md5 `7d1ee1c5`; initial unpatched copy in `history/erudition_wE_v2/wE_v2.py`, md5 `43cc9b65`).
+- `README.md`: index of this directory; `studies/`: scripts and small results of the tests behind these notes (24 Nov – 9 Dec).
+- `../erudition/molprobify_v2.com` (`../molprobify_v2.csh`): copy of the tcsh source of truth (md5 `c22fbbe7`; `f0e8da1d` / `9ac4d200` / `7f4b6fdf` / `ae036bcb` / `e247bc5f` / `fe6e46ab` / `c461987c` before).
 - Tests on octamus1:
   - `/scratch/jamesh/erudition_wEv2py_2026-11-15/` (initial 17-run validation, SLURM 624678).
   - `/scratch/jamesh/agy_wEv2_check_2026-11-15/` (`7KR0` Phenix 2.2-6143, Amber `XP`, `/dev/shm`, `round=0`, `cdl=False`, and
@@ -340,7 +348,7 @@ prints an error instead of a value); its value would be 0 anyway, so wE is unaff
     (`p0=0.0027`) parity, `K`-split conformer invariance, 364-model benchmarks, and `counter-fit` staging; SLURM 33400550,
     33400851, 33401095, 33415304, 33415646, 33428026, 33438346).
 
-## Patch notes (15 Nov – 6 Dec 2026)
+## Patch notes (15 Nov – 9 Dec 2026)
 
 Changes applied to `wE_v2/` over the initial port (`43cc9b65`):
 1. **Linux `/dev/shm/$USER` default temp dir (`_mkdtemp`):** avoids writing `.geo` and Phenix logs to node-local `/tmp` on
@@ -448,3 +456,31 @@ Changes applied to `wE_v2/` over the initial port (`43cc9b65`):
       `wE_v2/wE_v2.py` and `counter-fit/wE_v2.py` share one identical file (`md5 64552af0`), verified `5 / 5` printed-digit
       parity on `octamus1` (`wE0 best` `12.3480` / `13.4630` / `54.2861`, `wE0 lotswrong` `377.5810` / `836.4060`), and staged
       `/netapp/home/jamesh/projects/counterfeit/code_wEv2_dec06/`.
+15. **The model's own H are scored by default (`ridingh=0`) (9 Dec; JH "we should definitely use as-provided H if possible",
+    "Yes, make it default"; SLURM 33702730, 33752792, 33752888):**
+    - Why: both scorers re-placed every H at its riding position before scoring (tcsh: phenix.geometry_minimization's
+      default `minimization.riding_h=True`, which idealizes H even at `macro_cycles=0`; Python:
+      `setup_riding_h_manager(idealize=True)`). mmtbx places a two-neighbour H from the parent's heavy-atom angle ideal
+      (e.g. C–N–CA) plus the H-angle ideals, and calls it planar only if the three sum to within 0.05 rad of 360°. aquaref's
+      AIMNet2 `idealeff=` edits change C–N–CA (121.7 → 116–129°) but no H angle, so 6 (7R2H) / 11 (7KR0) amide H went
+      0.27–0.35 Å out of plane and 28 / 26 H lost their riding placement; those residues carried 93 / 94 % of a +59 / +53
+      PLANE increase (`studies/aqideals_2026-12-08/FINDINGS.md`).
+    - Change: new option `ridingh=0|1`, default 0 = the coordinates as provided. tcsh: `set ridingh = 0`,
+      `geometry_minimization ... riding_h=$riding_h`; `wE_v2.py`: `setup_riding_h_manager(idealize=ridingh)` in
+      `score_model`/`score_models` and `ModelScorer`, `ModelScorer.score_sites` skips `idealize_h_riding()` (the caller's H
+      are scored as given), and `backend=cli` passes `riding_h=`. Presets `v20=1` and `stable=1` set `ridingh=1`, so they
+      reproduce their earlier numbers (and counter-fit's `stable=1` trajectories keep re-placed H). `wE_v2.py` md5
+      `7d1ee1c5` (`64552af0` before); `molprobify_v2.com` md5 `c22fbbe7` (`f0e8da1d` before).
+    - Effect on the 364 models of `[N:v2-stability]` (`studies/ownH_2026-12-09/`, 33752792): own − riding mean −0.002, sd
+      0.026, range −0.21 to +0.21 (af2_combo24, fused); only NONBOND and PLANE change. Seed scatter (best 12.1697 ± 0.101,
+      bestH1 12.1739 ± 0.147), all 16 relabel arms and the wE0_dist row order are unchanged to the printed digits. No atom
+      moves (largest coordinate change 0.000000 Å). With own H, AIMNet2 ideals change wE by +1.86 (7KR0) and +18.51 (7R2H)
+      instead of +55.01 / +78.01, and PLANE is unchanged.
+    - Tests (`studies/patch15_2026-12-09/`, 33752888), new default / `ridingh=1` / old default, tcsh = in-process = `backend=cli`
+      to the printed digits: `wE0 best` 12.348 / 12.348 / 12.348; `fused` 34.7571 / 34.9453 / 34.9453; `lotswrong` 377.638 /
+      377.581 / 377.581; 7R2H released 218.303 (all); 7KR0 released 460.848 / 461.318 / 461.318. `v20=1` (54.2861, 110.959,
+      836.406, 372.881, 1053.05) and `stable=1` (10.9540573, 27.9800636, 290.4481111, 151.0849135, 322.0869945) equal the old
+      files on all 5. tcsh and Python item lists agree apart from tied-rank order and the tcsh's value-0 underflow lines.
+      `ModelScorer.score_sites()` = `score_model`; passing a model's own coordinates back in moves the last printed digit on
+      some models (e.g. 12.348 → 12.3479), identically in 64552af0, so that is older behaviour, not this patch.
+    - Not tested: models whose own H have nuclear X–H lengths, and models with partial or misplaced H.
